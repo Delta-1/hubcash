@@ -20,8 +20,8 @@ function fakeMp(){
     async updatePreapproval(t,id,b){calls.push(['update',id,b]);const p=preapprovals.get(id);p.status=b.status;return p;},
     async getPreapproval(t,id){return preapprovals.get(id);},
     async getPayment(t,id){return payments.get(String(id));},
-    async createPayment(t,b,key){calls.push(['pix',b,key]);const p={id:1000+calls.length,status:'pending',external_reference:b.external_reference,transaction_amount:b.transaction_amount,date_of_expiration:b.date_of_expiration,point_of_interaction:{transaction_data:{qr_code:'000201PIX-TESTE',qr_code_base64:'cXItZmljdGljaW8=',ticket_url:'https://mp.test/pix'}}};payments.set(String(p.id),p);return p;},
-    async cancelPayment(t,id){calls.push(['cancel-pix',id]);return {id,status:'cancelled'};},
+    async createPayment(t,b,key){calls.push(['pix',b,key]);const p={id:1000+calls.length,status:'pending',currency_id:'BRL',external_reference:b.external_reference,transaction_amount:b.transaction_amount,date_of_expiration:b.date_of_expiration,point_of_interaction:{transaction_data:{qr_code:'000201PIX-TESTE',qr_code_base64:'cXItZmljdGljaW8=',ticket_url:'https://mp.test/pix'}}};payments.set(String(p.id),p);return p;},
+    async cancelPayment(t,id){calls.push(['cancel-pix',id]);const p=payments.get(String(id));if(p)p.status='cancelled';return {id,status:'cancelled'};},
     async getAuthorizedPayment(){return {};},
   };
 }
@@ -289,6 +289,35 @@ test('Pix: código, idempotência, isolamento e confirmação assinada',async()=
     const paid=await hc.charges.get(c.id);assert.equal(paid.status,'paid');assert.equal(paid.paidTotal,85.6);
     const hook=t.delivered.find(d=>d.opts.headers['x-hubcash-event']==='charge.paid');
     assert.equal(HubCash.verifyWebhook(hook.opts.body,hook.opts.headers['x-hubcash-signature'],t.created.webhookSecret).data.externalReference,'pedido-vox');
+  }finally{t.close();}
+});
+
+test('Pix expirado localmente reconsulta a operadora, preserva pagamento e não recursa webhook',async()=>{
+  const t=await setup();try{
+    const h={authorization:'Bearer '+t.created.apiKey};
+    const c=(await t.call('POST','/v1/pix',{amount:20,description:'Reserva',externalReference:'order-race',customer:{email:'cliente@example.test'}},h)).body;
+    const stored=await t.store.get('charge',c.id);
+    await t.store.put('charge',{...stored,expiresAt:new Date(Date.now()-60000).toISOString()});
+    const payment=t.mp.payments.get(stored.mpId);payment.status='approved';payment.date_approved=new Date(Date.now()-120000).toISOString();
+    const fresh=await t.call('GET','/v1/charges/'+c.id+'?refresh=1',null,h);
+    assert.equal(fresh.status,200);assert.equal(fresh.body.status,'paid');assert.equal(fresh.body.paidTotal,20);assert.equal(t.delivered.length,0);
+    const cancelled=await t.call('POST','/v1/charges/'+c.id+'/deactivate',{},h);
+    assert.equal(cancelled.body.status,'paid');assert.equal(t.mp.calls.filter(x=>x[0]==='cancel-pix').length,0);
+    payment.transaction_amount=1;
+    assert.equal((await t.call('GET','/v1/charges/'+c.id+'?refresh=1',null,h)).status,409);
+    assert.equal((await t.store.get('charge',c.id)).status,'paid');
+  }finally{t.close();}
+});
+
+test('Pix vencido sem pagamento só é desativado depois da confirmação da operadora',async()=>{
+  const t=await setup();try{
+    const h={authorization:'Bearer '+t.created.apiKey};
+    const c=(await t.call('POST','/v1/pix',{amount:30,description:'Reserva',customer:{email:'cliente@example.test'}},h)).body;
+    const stored=await t.store.get('charge',c.id);await t.store.put('charge',{...stored,expiresAt:new Date(Date.now()-60000).toISOString()});
+    const before=(await t.call('GET','/v1/charges/'+c.id+'?refresh=1',null,h)).body;
+    assert.equal(before.status,'expired');assert.equal(before.providerStatus,'pending');
+    const off=(await t.call('POST','/v1/charges/'+c.id+'/deactivate',{},h)).body;
+    assert.equal(off.status,'inactive');assert.equal(off.providerStatus,'failed');assert.equal(t.mp.calls.filter(x=>x[0]==='cancel-pix').length,1);
   }finally{t.close();}
 });
 

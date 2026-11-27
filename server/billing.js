@@ -19,7 +19,7 @@ const todayBRT=()=>new Date(Date.now()-3*3600e3).toISOString().slice(0,10);
 export const effectiveStatus=c=>c.status!=='pending'?c.status:c.expiresAt&&Date.parse(c.expiresAt)<Date.now()?'expired':c.dueDate&&c.dueDate<todayBRT()?'overdue':c.status;
 const paidTotal=c=>Math.round((c.payments||[]).filter(p=>p.status==='paid').reduce((t,p)=>t+Number(p.amount||0),0)*100)/100;
 export function publicCharge(c){
-  return {id:c.id,object:c.kind,paymentMethod:c.paymentMethod||null,pix:c.pix||null,source:c.source||'api',mode:c.fixed?'fixed':'once',dueDate:c.dueDate||null,customerId:c.customerId||null,recurringId:c.recurringId||null,expiresAt:c.expiresAt||null,paidCount:(c.payments||[]).filter(p=>p.status==='paid').length,paidTotal:paidTotal(c),status:effectiveStatus(c),amount:c.amount,currency:c.currency,description:c.description,intervalMonths:c.intervalMonths||null,customer:c.customer,externalReference:c.externalReference||null,checkoutUrl:c.checkoutUrl||null,paidAt:c.paidAt||null,lastPaymentAt:c.lastPaymentAt||null,payments:(c.payments||[]).map(p=>({id:p.id,status:p.status,amount:p.amount,at:p.at})),appId:c.appId,accountId:c.accountId,createdAt:c.createdAt,updatedAt:c.updatedAt};
+  return {id:c.id,object:c.kind,providerStatus:c.providerStatus||null,paymentMethod:c.paymentMethod||null,pix:c.pix||null,source:c.source||'api',mode:c.fixed?'fixed':'once',dueDate:c.dueDate||null,customerId:c.customerId||null,recurringId:c.recurringId||null,expiresAt:c.expiresAt||null,paidCount:(c.payments||[]).filter(p=>p.status==='paid').length,paidTotal:paidTotal(c),status:effectiveStatus(c),amount:c.amount,currency:c.currency,description:c.description,intervalMonths:c.intervalMonths||null,customer:c.customer,externalReference:c.externalReference||null,checkoutUrl:c.checkoutUrl||null,paidAt:c.paidAt||null,lastPaymentAt:c.lastPaymentAt||null,payments:(c.payments||[]).map(p=>({id:p.id,status:p.status,amount:p.amount,at:p.at})),appId:c.appId,accountId:c.accountId,createdAt:c.createdAt,updatedAt:c.updatedAt};
 }
 
 export function createBilling({store,mp,vault,publicUrl,fetchImpl=globalThis.fetch,log=console}){
@@ -100,10 +100,18 @@ export function createBilling({store,mp,vault,publicUrl,fetchImpl=globalThis.fet
 
   async function deactivateCheckout(charge){
     if(charge.kind!=='checkout')throw fail(400,'Use cancelar para assinaturas.');
-    if(!['active','pending'].includes(effectiveStatus(charge)))return charge;
+    if(charge.paymentMethod==='pix'){
+      charge=await refreshPixCharge(charge);
+      if(['paid','refunded','failed'].includes(charge.providerStatus))return charge;
+      const {token}=await accountToken(charge.accountId,charge.workspaceId);
+      try{await mp.cancelPayment(token,charge.mpId);}
+      catch(e){const fresh=await refreshPixCharge(charge);if(['paid','refunded'].includes(fresh.status))return fresh;throw e;}
+      charge=await refreshPixCharge(charge);
+      if(['paid','refunded'].includes(charge.status))return charge;
+      if(charge.providerStatus==='pending')throw fail(409,'O Mercado Pago ainda não confirmou o cancelamento do Pix.');
+    } else if(!['active','pending'].includes(effectiveStatus(charge)))return charge;
     const {token}=await accountToken(charge.accountId,charge.workspaceId);
-    if(charge.paymentMethod==='pix')await mp.cancelPayment(token,charge.mpId);
-    else {const now=mpDate(Date.now());await mp.updatePreference(token,charge.mpId,{expires:true,expiration_date_from:mpDate(Date.now()-120e3),expiration_date_to:now});}
+    if(charge.paymentMethod!=='pix'){const now=mpDate(Date.now());await mp.updatePreference(token,charge.mpId,{expires:true,expiration_date_from:mpDate(Date.now()-120e3),expiration_date_to:now});}
     const out=await store.put('charge',{...charge,status:'inactive',deactivatedAt:new Date().toISOString()});notifyApp(out,'charge.deactivated');return out;
   }
 
@@ -127,6 +135,19 @@ export function createBilling({store,mp,vault,publicUrl,fetchImpl=globalThis.fet
   }
 
   const typeFor=(c,prev)=>c.kind==='subscription'?(c.status==='active'&&prev!=='active'?'subscription.activated':c.status==='canceled'?'subscription.canceled':'subscription.updated'):c.status==='paid'?'charge.paid':c.status==='failed'?'charge.failed':c.status==='refunded'?'charge.refunded':'charge.updated';
+
+  // Reconsulta obrigatória antes de liberar uma reserva: validade local não prova ausência de pagamento.
+  async function refreshPixCharge(c){
+    if(c.paymentMethod!=='pix')return c;
+    const {token}=await accountToken(c.accountId,c.workspaceId),p=await mp.getPayment(token,c.mpId);
+    if(!p||String(p.id)!==String(c.mpId)||p.external_reference!==c.id||p.currency_id!=='BRL'||Math.round(Number(p.transaction_amount)*100)!==Math.round(Number(c.amount)*100))throw fail(409,'O pagamento consultado não corresponde à cobrança Pix.');
+    const status=PAYMENT_STATUS[p.status];
+    if(!status)throw fail(409,'Situação do Pix não reconhecida. Conferência manual necessária.');
+    const payment={id:String(p.id),status,amount:p.transaction_amount,at:p.date_approved||p.date_created};
+    const next={...c,providerStatus:status,payments:[...(c.payments||[]).filter(x=>x.id!==payment.id),payment],status:c.status==='inactive'&&status==='pending'?'inactive':status,paidAt:status==='paid'?payment.at:c.paidAt};
+    // Consulta não dispara outro webhook: evita recursão quando o app reconsulta para confirmar.
+    return store.put('charge',next);
+  }
 
   async function applyPayment(token,paymentId){
     const p=await mp.getPayment(token,paymentId);
@@ -164,6 +185,6 @@ export function createBilling({store,mp,vault,publicUrl,fetchImpl=globalThis.fet
     }catch(e){log.error?.('[hubcash] webhook',type,dataId,e.message);}}};
   }
 
-  return {createCheckout,createPix,createSubscription,cancelSubscription,deactivateCheckout,receiveWebhook,notifyApp,applyPayment,applyPreapproval};
+  return {createCheckout,createPix,createSubscription,cancelSubscription,deactivateCheckout,refreshPixCharge,receiveWebhook,notifyApp,applyPayment,applyPreapproval};
 }
 

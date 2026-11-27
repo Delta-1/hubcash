@@ -90,14 +90,14 @@ export function createApp({store,mp,vault,env,linky,fetchImpl,log=console}){
     const a=await store.get('account',req.hubApp.accountId);
     if(!a||a.workspaceId!==req.hubApp.workspaceId)throw fail(400,'Conta do aplicativo não encontrada.');
     const me=await mp.whoami(vault.open(a.accessTokenEnc));
-    res.json({ok:true,account:{name:a.name,mode:a.mode,nickname:me.nickname||null},webhookSecretSet:!!a.webhookSecretEnc});
+    res.json({ok:true,account:{name:a.name,mode:a.mode,nickname:me.nickname||null},app:{name:req.hubApp.name,webhookConfigured:!!req.hubApp.webhookUrl,webhookUrl:req.hubApp.webhookUrl||null},webhookSecretSet:!!a.webhookSecretEnc});
   }));
   v1.post('/pix',route(async(req,res)=>res.status(201).json(publicCharge(await billing.createPix(req.hubApp,req.body,req.get('idempotency-key'))))));
   v1.post('/checkouts',route(async(req,res)=>res.status(201).json(publicCharge(await billing.createCheckout(req.hubApp,req.body,req.get('idempotency-key'))))));
   v1.post('/subscriptions',route(async(req,res)=>res.status(201).json(publicCharge(await billing.createSubscription(req.hubApp,req.body,req.get('idempotency-key'))))));
   v1.post('/charges/:id/deactivate',route(async(req,res)=>{const c=await store.get('charge',req.params.id);if(!c||c.appId!==req.hubApp.id)throw fail(404,'Cobrança não encontrada.');res.json(publicCharge(await billing.deactivateCheckout(c)));}));
   v1.post('/subscriptions/:id/cancel',route(async(req,res)=>res.json(publicCharge(await billing.cancelSubscription(req.hubApp,req.params.id)))));
-  v1.get('/charges/:id',route(async(req,res)=>{const c=await store.get('charge',req.params.id);if(!c||c.appId!==req.hubApp.id)throw fail(404,'Cobrança não encontrada.');res.json(publicCharge(c));}));
+  v1.get('/charges/:id',route(async(req,res)=>{const c=await store.get('charge',req.params.id);if(!c||c.appId!==req.hubApp.id)throw fail(404,'Cobrança não encontrada.');res.json(publicCharge(req.query.refresh==='1'?await billing.refreshPixCharge(c):c));}));
   v1.get('/charges',route(async(req,res)=>{const where={appId:req.hubApp.id};if(req.query.externalReference)where.externalReference=String(req.query.externalReference);if(req.query.status)where.status=String(req.query.status);res.json({data:(await store.list('charge',{where,limit:100})).map(publicCharge)});}));
   app.use('/v1',v1);
 
