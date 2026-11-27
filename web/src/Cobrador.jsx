@@ -16,13 +16,27 @@ function waLink(customer,charge){
   return (customer.phone?'https://wa.me/'+customer.phone:'https://wa.me/')+'?text='+encodeURIComponent(text);
 }
 
+function DestinationPicker({value,onChange,accounts,apps,label='Receber em'}){
+  return <label>{label}<select required value={value} onChange={e=>onChange(e.target.value)}>
+    <option value="">Escolha o aplicativo ou a conta</option>
+    <optgroup label="Aplicativos">{apps.filter(a=>!a.disabled).map(a=><option key={a.id} value={'app:'+a.id}>{a.name} → {accounts.find(c=>c.id===a.accountId)?.name||'conta indisponível'}</option>)}</optgroup>
+    <optgroup label="Direto em uma conta">{accounts.map(a=><option key={a.id} value={'account:'+a.id}>{a.name} ({a.mode==='live'?'produção':'teste'})</option>)}</optgroup>
+  </select></label>;
+}
+const destinationBody=value=>value.startsWith('app:')?{appId:value.slice(4)}:value.startsWith('account:')?{accountId:value.slice(8)}:{};
+const destinationLabel=(item,accounts,apps)=>{
+  const a=apps.find(a=>a.id===item.appId),account=accounts.find(a=>a.id===(item.accountId||a?.accountId));
+  return account?`${a?a.name+' → ':''}${account.name}`:'Destino não definido';
+};
 export function Cobrador({api,notify}){
+  const [accounts,setAccounts]=useState([]),[apps,setApps]=useState([]),[target,setTarget]=useState('');
   const [sum,setSum]=useState(null),[list,setList]=useState(null),[err,setErr]=useState(''),[open,setOpen]=useState(null),[adding,setAdding]=useState(false),[busy,setBusy]=useState(false);
-  const load=useCallback(()=>Promise.all([api('/collector/summary'),api('/collector/customers')]).then(([s,l])=>{setSum(s);setList(l.data);}).catch(e=>setErr(e.message)),[api]);
+  const load=useCallback(()=>Promise.all([api('/collector/summary'),api('/collector/customers'),api('/accounts'),api('/apps')]).then(([s,l,a,p])=>{setSum(s);setList(l.data);setAccounts(a.data);setApps(p.data);}).catch(e=>setErr(e.message)),[api]);
   useEffect(()=>{load();},[load]);
-  if(open)return <CustomerDetail api={api} notify={notify} id={open} onBack={()=>{setOpen(null);load();}}/>;
+  if(open)return <CustomerDetail api={api} notify={notify} id={open} accounts={accounts} apps={apps} target={target} setTarget={setTarget} onBack={()=>{setOpen(null);load();}}/>;
   return <>
     <div className="hc-title"><div><h1>Cobrador</h1><p>Seus clientes e as cobranças que se repetem. O HubCash gera cada vencimento sozinho, com link de pagamento.</p></div><button className="hc-btn" onClick={()=>setAdding(!adding)}><Plus size={16}/> Novo cliente</button></div>
+    <div className="hc-panel"><DestinationPicker value={target} onChange={setTarget} accounts={accounts} apps={apps}/><p className="hc-muted">Este será o destino das novas recorrências. As já criadas mantêm a conta escolhida para elas.</p></div>
     {err&&<p className="hc-error">{err}</p>}
     {sum&&<div className="hc-stats">
       <div className="hc-stat"><span>Clientes</span><b>{sum.customers}</b></div>
@@ -50,7 +64,7 @@ export function Cobrador({api,notify}){
   </>;
 }
 
-function CustomerDetail({api,notify,id,onBack}){
+function CustomerDetail({api,notify,id,onBack,accounts,apps,target,setTarget}){
   const [c,setC]=useState(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false),[limit,setLimit]=useState('none'),[freq,setFreq]=useState('monthly'),[showNew,setShowNew]=useState(false);
   const load=useCallback(()=>api('/collector/customers/'+id).then(d=>{setC(d);if(!d.recurrings.length)setShowNew(true);}).catch(e=>setErr(e.message)),[api,id]);
   useEffect(()=>{load();},[load]);
@@ -66,8 +80,9 @@ function CustomerDetail({api,notify,id,onBack}){
 
     <div className="hc-panel">
       <div className="cb-head"><h2>Cobranças recorrentes</h2>{!showNew&&<button className="hc-btn small" onClick={()=>setShowNew(true)}><Plus size={14}/> Nova</button>}</div>
-      {showNew&&<form className="cb-new" onSubmit={async e=>{e.preventDefault();setBusy(true);setErr('');const f=fields(e);try{await api('/collector/recurrings',{...f,customerId:c.id});notify('Cobrança recorrente criada.');setShowNew(false);load();}catch(x){setErr(x.message);}finally{setBusy(false);}}}>
+      {showNew&&<form className="cb-new" onSubmit={async e=>{e.preventDefault();setBusy(true);setErr('');const f=fields(e);try{await api('/collector/recurrings',{...f,customerId:c.id,...destinationBody(target)});notify('Cobrança recorrente criada.');setShowNew(false);load();}catch(x){setErr(x.message);}finally{setBusy(false);}}}>
         <div className="hc-form">
+          <div className="full"><DestinationPicker value={target} onChange={setTarget} accounts={accounts} apps={apps}/></div>
           <label>Descrição<input id="rec-desc" name="description" required maxLength={120} placeholder="Ex.: Mensalidade"/></label>
           <label>Valor (R$)<input id="rec-amount" name="amount" required inputMode="decimal" placeholder="150,00"/></label>
           <label>Repetir<select id="rec-freq" name="frequency" value={freq} onChange={e=>setFreq(e.target.value)}>{Object.entries(FREQ).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
@@ -80,12 +95,13 @@ function CustomerDetail({api,notify,id,onBack}){
           <div className="full hc-row"><button className="hc-btn" disabled={busy}>{busy?'Criando…':'Criar cobrança recorrente'}</button>{c.recurrings.length>0&&<button type="button" className="hc-btn ghost" onClick={()=>setShowNew(false)}>Cancelar</button>}</div>
         </div>
       </form>}
-      {c.recurrings.length>0&&<table className="hc-table"><thead><tr><th>Cobrança</th><th>Valor</th><th>Próximo vencimento</th><th>Situação</th><th/></tr></thead><tbody>{c.recurrings.map(r=><tr key={r.id}>
-        <td>{r.description}<small>{r.frequencyName}{r.dayOfMonth?' · dia '+r.dayOfMonth:''} · {r.limit==='count'?`${r.generated} de ${r.occurrences}`:r.limit==='until'?'até '+dmy(r.endDate):'sem fim'}</small></td>
+      {c.recurrings.length>0&&<table className="hc-table"><thead><tr><th>Cobrança / recebimento</th><th>Valor</th><th>Próximo vencimento</th><th>Situação</th><th/></tr></thead><tbody>{c.recurrings.map(r=><tr key={r.id}>
+        <td>{r.description}<small>{destinationLabel(r,accounts,apps)}</small><small>{r.frequencyName}{r.dayOfMonth?' · dia '+r.dayOfMonth:''} · {r.limit==='count'?`${r.generated} de ${r.occurrences}`:r.limit==='until'?'até '+dmy(r.endDate):'sem fim'}</small></td>
         <td>{brl(r.amount)}</td>
         <td>{['active','paused'].includes(r.status)?dmy(r.nextDueDate):'—'}<small>{r.status==='active'?`gera ${r.leadDays} dia${r.leadDays===1?'':'s'} antes`:''}</small></td>
         <td><span className={'hc-pill '+(r.status==='active'?'active':r.status==='paused'?'paused':'canceled')}>{RSTATUS[r.status]}</span></td>
-        <td className="cb-actions">{r.status==='active'&&<><button className="hc-btn ghost small" title="Gerar a próxima cobrança agora" onClick={()=>act('/collector/recurrings/'+r.id+'/generate',{},undefined,'Cobrança gerada.')}><Zap size={13}/> Gerar agora</button><button className="hc-btn ghost small" onClick={()=>act('/collector/recurrings/'+r.id,{action:'pause'},'PATCH','Pausada.')}><Pause size={13}/> Pausar</button></>}
+        <td className="cb-actions">{['active','paused'].includes(r.status)&&<DestinationPicker label="Mudar recebimento futuro" value={apps.some(a=>a.id===r.appId)?'app:'+r.appId:r.accountId?'account:'+r.accountId:''} onChange={value=>act('/collector/recurrings/'+r.id,{action:'destination',...destinationBody(value)},'PATCH','Conta atualizada para os próximos vencimentos.')} accounts={accounts} apps={apps}/>}
+          {r.status==='active'&&<><button className="hc-btn ghost small" title="Gerar a próxima cobrança agora" onClick={()=>act('/collector/recurrings/'+r.id+'/generate',{},undefined,'Cobrança gerada.')}><Zap size={13}/> Gerar agora</button><button className="hc-btn ghost small" onClick={()=>act('/collector/recurrings/'+r.id,{action:'pause'},'PATCH','Pausada.')}><Pause size={13}/> Pausar</button></>}
           {r.status==='paused'&&<button className="hc-btn ghost small" onClick={()=>act('/collector/recurrings/'+r.id,{action:'resume'},'PATCH','Retomada.')}><Play size={13}/> Retomar</button>}
           {['active','paused'].includes(r.status)&&<button className="hc-btn ghost small" onClick={()=>act('/collector/recurrings/'+r.id,{action:'cancel'},'PATCH','Encerrada.')}><X size={13}/> Encerrar</button>}</td>
       </tr>)}</tbody></table>}
@@ -94,7 +110,7 @@ function CustomerDetail({api,notify,id,onBack}){
     <div className="hc-panel"><h2>Cobranças geradas</h2>
       {!c.charges.length?<p className="hc-empty">Nenhuma ainda. Elas aparecem aqui conforme os vencimentos chegam.</p>:
       <table className="hc-table"><thead><tr><th>Vencimento</th><th>Cobrança</th><th>Valor</th><th>Status</th><th/></tr></thead><tbody>{c.charges.map(ch=><tr key={ch.id}>
-        <td>{dmy(ch.dueDate)}</td><td>{ch.description}</td><td>{brl(ch.amount)}</td>
+        <td>{dmy(ch.dueDate)}</td><td>{ch.description}<small>{destinationLabel(ch,accounts,apps)}</small></td><td>{brl(ch.amount)}</td>
         <td><span className={'hc-pill '+(ch.status==='overdue'?'failed':ch.status)}>{CSTATUS[ch.status]||ch.status}</span></td>
         <td className="cb-actions">{['pending','overdue'].includes(ch.status)&&<><button className="hc-btn ghost small" onClick={()=>copy(ch.checkoutUrl)}><Copy size={13}/> Link</button><a className="hc-btn ghost small" href={waLink(c,ch)} target="_blank" rel="noreferrer"><MessageCircle size={13}/> WhatsApp</a></>}</td>
       </tr>)}</tbody></table>}
@@ -104,3 +120,4 @@ function CustomerDetail({api,notify,id,onBack}){
     <button className="hc-btn ghost small cb-archive" onClick={()=>{act('/collector/customers/'+c.id,{archived:true},'PATCH','Cliente arquivado.').then(onBack);}}>Arquivar cliente</button>
   </>;
 }
+

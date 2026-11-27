@@ -1,4 +1,5 @@
 import {useCallback,useEffect,useState} from 'react';
+import {Tutorial} from './Tutorial.jsx';
 import {Maquininha} from './Maquininha.jsx';
 import {Cobrador} from './Cobrador.jsx';
 import {LayoutDashboard,Receipt,Boxes,Landmark,Code2,MessageCircle,LogOut,Plus,Copy,RefreshCw,Wallet,ShieldCheck,Smartphone,Repeat} from 'lucide-react';
@@ -74,7 +75,7 @@ function ChargesPage({notify}){
     {created&&<div className="hc-secret"><b>Link de pagamento criado. Envie para o cliente:</b><code>{created.checkoutUrl}</code><div className="hc-row"><button className="hc-btn small" onClick={()=>copy(created.checkoutUrl,notify)}><Copy size={14}/> Copiar link</button><button className="hc-btn ghost small" onClick={()=>setCreated(null)}>Fechar</button></div></div>}
     {open&&<form className="hc-panel" onSubmit={async e=>{e.preventDefault();setBusy(true);setErr('');const f=fields(e);try{const c=await api('/charges',{appId:f.appId,kind,amount:Number(String(f.amount).replace(',','.')),description:f.description,intervalMonths:Number(f.intervalMonths||1),customer:{email:f.email,name:f.name},externalReference:f.externalReference||undefined,returnUrl:f.returnUrl||undefined});setCreated(c);setOpen(false);load();}catch(x){setErr(x.message);}finally{setBusy(false);}}}>
       <h2>Nova cobrança</h2>
-      {!apps.length?<p className="hc-muted">Crie um app antes, na aba Apps.</p>:<div className="hc-form">
+      {apps===null?<p className="hc-muted">Carregando apps…</p>:!apps.length?<p className="hc-muted">Crie um app antes, na aba Apps.</p>:<div className="hc-form">
         <label>Tipo<select value={kind} onChange={e=>setKind(e.target.value)}><option value="checkout">Pagamento único (Pix, boleto, cartão)</option><option value="subscription">Assinatura recorrente (cartão)</option></select></label>
         <label>App<select name="appId" required>{apps.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
         <label>Descrição<input name="description" required maxLength={120} placeholder="Ex.: OLUNE · Plano Anual"/></label>
@@ -92,7 +93,7 @@ function ChargesPage({notify}){
 }
 
 function AppsPage({notify}){
-  const [apps,setApps]=useState([]),[accounts,setAccounts]=useState([]),[err,setErr]=useState(''),[secret,setSecret]=useState(null),[busy,setBusy]=useState(false);
+  const [apps,setApps]=useState(null),[accounts,setAccounts]=useState(null),[err,setErr]=useState(''),[secret,setSecret]=useState(null),[busy,setBusy]=useState(false);
   const load=useCallback(()=>Promise.all([api('/apps'),api('/accounts')]).then(([a,b])=>{setApps(a.data);setAccounts(b.data);}).catch(e=>setErr(e.message)),[]);
   useEffect(()=>{load();},[load]);
   return <>
@@ -104,19 +105,19 @@ function AppsPage({notify}){
       <div className="hc-row">{secret.apiKey&&<button className="hc-btn small" onClick={()=>copy(secret.apiKey,notify)}><Copy size={14}/> Copiar chave</button>}{secret.webhookSecret&&<button className="hc-btn small" onClick={()=>copy(secret.webhookSecret,notify)}><Copy size={14}/> Copiar segredo</button>}<button className="hc-btn ghost small" onClick={()=>setSecret(null)}>Já guardei</button></div></div>}
     <form className="hc-panel" onSubmit={async e=>{e.preventDefault();setBusy(true);setErr('');const form=e.currentTarget,f=fields(e);try{setSecret(await api('/apps',{name:f.name,accountId:f.accountId,webhookUrl:f.webhookUrl||null}));form.reset();load();}catch(x){setErr(x.message);}finally{setBusy(false);}}}>
       <h2>Novo app</h2>
-      {!accounts.length?<p className="hc-muted">Cadastre uma conta do Mercado Pago antes.</p>:<div className="hc-form">
+      {accounts===null?<p className="hc-muted">Carregando contas…</p>:!accounts.length?<p className="hc-muted">Cadastre uma conta do Mercado Pago antes.</p>:<div className="hc-form">
         <label>Nome<input name="name" required placeholder="OLUNE"/></label>
         <label>Recebe na conta<select name="accountId">{accounts.map(a=><option key={a.id} value={a.id}>{a.name} ({a.mode==='live'?'produção':'teste'})</option>)}</select></label>
         <label className="full">Webhook do app <small>(opcional: o HubCash avisa aqui quando um pagamento muda)</small><input name="webhookUrl" type="url" placeholder="https://olune.up.railway.app/api/billing/hubcash"/></label>
         <div className="full"><button className="hc-btn" disabled={busy}>{busy?'Criando…':'Criar app e gerar chave'}</button></div>
       </div>}
     </form>
-    <div className="hc-panel"><h2>Apps cadastrados</h2>{!apps.length?<p className="hc-empty">Nenhum app ainda.</p>:<table className="hc-table"><thead><tr><th>App</th><th>Chave</th><th>Webhook</th><th/></tr></thead><tbody>{apps.map(a=><tr key={a.id}><td>{a.name}<small>{accounts.find(x=>x.id===a.accountId)?.name}</small></td><td><code>{a.keyPrefix}…</code></td><td><small>{a.webhookUrl||'—'}</small></td><td><button className="hc-btn ghost small" onClick={async()=>{if(!confirm('Gerar uma chave nova para '+a.name+'? A antiga para de funcionar na hora.'))return;try{setSecret(await api('/apps/'+a.id+'/rotate-key',{}));load();}catch(x){setErr(x.message);}}}>Trocar chave</button></td></tr>)}</tbody></table>}</div>
+    <div className="hc-panel"><h2>Apps cadastrados</h2>{apps===null?<p className="hc-muted">Carregando apps…</p>:!apps.length?<p className="hc-empty">Nenhum app ainda.</p>:<table className="hc-table"><thead><tr><th>App</th><th>Chave</th><th>Webhook</th><th/></tr></thead><tbody>{apps.map(a=><tr key={a.id}><td>{a.name}<small>{accounts?.find(x=>x.id===a.accountId)?.name}</small></td><td><code>{a.keyPrefix}…</code></td><td><small>{a.webhookUrl||'—'}</small></td><td><button className="hc-btn ghost small" onClick={async()=>{if(!confirm('Gerar uma chave nova para '+a.name+'? A antiga para de funcionar na hora.'))return;try{setSecret(await api('/apps/'+a.id+'/rotate-key',{}));load();}catch(x){setErr(x.message);}}}>Trocar chave</button></td></tr>)}</tbody></table>}</div>
   </>;
 }
 
 function AccountsPage({notify}){
-  const [rows,setRows]=useState([]),[err,setErr]=useState(''),[busy,setBusy]=useState(false);
+  const [rows,setRows]=useState(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false),[checking,setChecking]=useState(null),[checked,setChecked]=useState({});
   const load=useCallback(()=>api('/accounts').then(d=>setRows(d.data)).catch(e=>setErr(e.message)),[]);
   useEffect(()=>{load();},[load]);
   return <>
@@ -132,7 +133,7 @@ function AccountsPage({notify}){
         <div className="full"><button className="hc-btn" disabled={busy}>{busy?'Verificando com o Mercado Pago…':'Conectar'}</button></div>
       </div>
     </form>
-    <div className="hc-panel"><h2>Contas conectadas</h2>{!rows.length?<p className="hc-empty">Nenhuma conta ainda.</p>:<table className="hc-table"><thead><tr><th>Conta</th><th>Token</th><th>URL do webhook (cole no Mercado Pago)</th></tr></thead><tbody>{rows.map(a=><tr key={a.id}><td>{a.name}<small>{a.mode==='live'?'Produção':'Teste'}{a.mpUser?.nickname?' · '+a.mpUser.nickname:''}</small></td><td><code>{a.accessToken}</code></td><td><code>{a.webhookUrl}</code><button className="hc-btn ghost small" style={{marginTop:6}} onClick={()=>copy(a.webhookUrl,notify)}><Copy size={13}/> Copiar</button><small>Eventos: Pagamentos e Planos e assinaturas.</small>{a.webhookSecretSet?<small className="hc-ok-text">Assinatura secreta configurada.</small>:<form className="hc-row" style={{marginTop:8}} onSubmit={async e=>{e.preventDefault();const form=e.currentTarget,f=fields(e);try{await api('/accounts/'+a.id,{webhookSecret:f.webhookSecret},'PATCH');form.reset();notify('Assinatura secreta salva.');load();}catch(x){setErr(x.message);}}}><input name="webhookSecret" required placeholder="Cole a assinatura secreta" autoComplete="off" spellCheck={false} aria-label={'Assinatura secreta de '+a.name}/><button className="hc-btn small">Salvar</button></form>}{!a.webhookSecretSet&&<small className="hc-bad">Sem a assinatura, o HubCash recusa os avisos de pagamento.</small>}</td></tr>)}</tbody></table>}</div>
+    <div className="hc-panel"><h2>Contas conectadas</h2>{rows===null?<p className="hc-muted">Carregando contas…</p>:!rows.length?<p className="hc-empty">Nenhuma conta ainda.</p>:<table className="hc-table"><thead><tr><th>Conta</th><th>Token</th><th>URL do webhook (cole no Mercado Pago)</th></tr></thead><tbody>{rows.map(a=><tr key={a.id}><td>{a.name}<small>{a.mode==='live'?'Produção':'Teste'}{a.mpUser?.nickname?' · '+a.mpUser.nickname:''}</small></td><td><code>{a.accessToken}</code><button className="hc-btn ghost small" disabled={checking===a.id} onClick={async()=>{setChecking(a.id);setErr('');try{const r=await api('/accounts/'+a.id+'/verify',{});setChecked(x=>({...x,[a.id]:r}));notify('Conexão confirmada com o Mercado Pago.');}catch(e){setErr(e.message);}finally{setChecking(null);}}}>{checking===a.id?'Verificando…':'Verificar conexão'}</button>{checked[a.id]&&<small className="hc-ok-text">Chave válida · {checked[a.id].nickname||'conta confirmada'}</small>}</td><td><code>{a.webhookUrl}</code><button className="hc-btn ghost small" style={{marginTop:6}} onClick={()=>copy(a.webhookUrl,notify)}><Copy size={13}/> Copiar</button><small>Eventos: Pagamentos e Planos e assinaturas.</small>{a.webhookSecretSet?<small className="hc-ok-text">Assinatura secreta configurada.</small>:<form className="hc-row" style={{marginTop:8}} onSubmit={async e=>{e.preventDefault();const form=e.currentTarget,f=fields(e);try{await api('/accounts/'+a.id,{webhookSecret:f.webhookSecret},'PATCH');form.reset();notify('Assinatura secreta salva.');load();}catch(x){setErr(x.message);}}}><input name="webhookSecret" required placeholder="Cole a assinatura secreta" autoComplete="off" spellCheck={false} aria-label={'Assinatura secreta de '+a.name}/><button className="hc-btn small">Salvar</button></form>}{!a.webhookSecretSet&&<small className="hc-bad">Sem a assinatura, o HubCash recusa os avisos de pagamento.</small>}</td></tr>)}</tbody></table>}</div>
   </>;
 }
 
@@ -206,7 +207,7 @@ function AdminPage({notify,me}){
 
 function QuickPage({notify}){const [accounts,setAccounts]=useState(null);useEffect(()=>{api('/accounts').then(d=>setAccounts(d.data)).catch(()=>setAccounts([]));},[]);return <Maquininha api={api} notify={notify} accounts={accounts}/>;}
 
-const PAGES=[['maquininha','Cobrar agora',Smartphone],['cobrador','Cobrador',Repeat],['overview','Visão geral',LayoutDashboard],['charges','Cobranças',Receipt],['apps','Apps',Boxes],['accounts','Contas Mercado Pago',Landmark],['integration','Integração',Code2]];
+const PAGES=[['tutorial','Como configurar',Code2],['maquininha','Cobrar agora',Smartphone],['cobrador','Cobrador',Repeat],['overview','Visão geral',LayoutDashboard],['charges','Cobranças',Receipt],['apps','Apps',Boxes],['accounts','Contas Mercado Pago',Landmark],['integration','Integração',Code2]];
 
 export function App(){
   const [me,setMe]=useState(undefined),[page,setPage]=useState('maquininha'),[toast,setToast]=useState('');
@@ -227,9 +228,11 @@ export function App(){
       {page==='charges'&&<ChargesPage notify={setToast}/>}
       {page==='apps'&&<AppsPage notify={setToast}/>}
       {page==='accounts'&&<AccountsPage notify={setToast}/>}
+      {page==='tutorial'&&<Tutorial go={setPage} notify={setToast}/>}
       {page==='integration'&&<Integration notify={setToast}/>}
       {page==='admin'&&me.user.role==='admin'&&<AdminPage notify={setToast} me={me}/>}
     </main>
     {toast&&<div className="hc-toast" role="status">{toast}</div>}
   </div>;
 }
+

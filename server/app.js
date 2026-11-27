@@ -86,6 +86,13 @@ export function createApp({store,mp,vault,env,linky,fetchImpl,log=console}){
     req.hubApp=a;next();
   });
   const v1=express.Router();v1.use(appAuth);
+  v1.get('/connection',route(async(req,res)=>{
+    const a=await store.get('account',req.hubApp.accountId);
+    if(!a||a.workspaceId!==req.hubApp.workspaceId)throw fail(400,'Conta do aplicativo não encontrada.');
+    const me=await mp.whoami(vault.open(a.accessTokenEnc));
+    res.json({ok:true,account:{name:a.name,mode:a.mode,nickname:me.nickname||null},webhookSecretSet:!!a.webhookSecretEnc});
+  }));
+  v1.post('/pix',route(async(req,res)=>res.status(201).json(publicCharge(await billing.createPix(req.hubApp,req.body,req.get('idempotency-key'))))));
   v1.post('/checkouts',route(async(req,res)=>res.status(201).json(publicCharge(await billing.createCheckout(req.hubApp,req.body,req.get('idempotency-key'))))));
   v1.post('/subscriptions',route(async(req,res)=>res.status(201).json(publicCharge(await billing.createSubscription(req.hubApp,req.body,req.get('idempotency-key'))))));
   v1.post('/charges/:id/deactivate',route(async(req,res)=>{const c=await store.get('charge',req.params.id);if(!c||c.appId!==req.hubApp.id)throw fail(404,'Cobrança não encontrada.');res.json(publicCharge(await billing.deactivateCheckout(c)));}));
@@ -136,6 +143,11 @@ export function createApp({store,mp,vault,env,linky,fetchImpl,log=console}){
   }));
 
   api.get('/accounts',route(async(req,res)=>res.json({data:(await store.list('account',{where:{workspaceId:req.ws.id}})).map(publicAccount)})));
+  api.post('/accounts/:id/verify',route(async(req,res)=>{
+    const a=await own('account',req.params.id,req.ws);if(!a)throw fail(404,'Conta não encontrada.');
+    const me=await mp.whoami(vault.open(a.accessTokenEnc)).catch(()=>{throw fail(400,'O Mercado Pago não aceitou a chave salva. Confira as credenciais da conta.');});
+    res.json({ok:true,nickname:me.nickname||null,mode:a.mode,webhookSecretSet:!!a.webhookSecretEnc});
+  }));
   api.post('/accounts',route(async(req,res)=>{
     const name=String(req.body?.name||'').trim(),accessToken=String(req.body?.accessToken||'').trim(),webhookSecret=String(req.body?.webhookSecret||'').trim();
     if(!name)throw fail(400,'Dê um nome para a conta.');if(!/^(APP_USR|TEST)-[\w-]{20,}$/.test(accessToken))throw fail(400,'Access token do Mercado Pago inválido (começa com APP_USR- ou TEST-).');
@@ -200,3 +212,4 @@ export function createApp({store,mp,vault,env,linky,fetchImpl,log=console}){
   app.use((err,req,res,next)=>{const status=err.status||500;if(status>=500)log.error?.('[hubcash]',err.message,err.mp||'');res.status(status).json({error:status>=500&&!err.mp?'Erro interno.':err.message,...(err.mp?{mercadoPago:err.mp.body}:{})});});
   return app;
 }
+

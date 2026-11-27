@@ -32,11 +32,24 @@ export function createCollector({store,billing,log=console}){
 
   async function internalApp(ws,accountId){
     const accounts=await store.list('account',{where:{workspaceId:ws.id}});
+    if(!accountId&&accounts.length>1)throw fail(400,'Escolha a conta que vai receber esta cobrança.');
     const account=accountId?accounts.find(a=>a.id===accountId):accounts.find(a=>a.mode==='live')||accounts[0];
     if(!account)throw fail(400,'Conecte uma conta do Mercado Pago antes de cobrar.');
     let app=(await store.list('app',{where:{workspaceId:ws.id,internal:true}})).find(a=>a.accountId===account.id);
     if(!app)app=await store.put('app',{id:randomId('app',8),workspaceId:ws.id,name:'Maquininha · '+account.name,internal:true,accountId:account.id,webhookUrl:null,keyHash:sha256(randomId('k',32)),keyPrefix:'interno',webhookSecretEnc:null});
     return app;
+  }
+
+  async function destination(ws,{appId,accountId}={}){
+    if(appId){
+      const app=await own('app',appId,ws);
+      if(!app||app.disabled)throw fail(400,'Escolha um aplicativo ativo da sua empresa.');
+      const account=await own('account',app.accountId,ws);
+      if(!account)throw fail(400,'A conta do aplicativo não está disponível.');
+      if(accountId&&accountId!==app.accountId)throw fail(400,'A conta não corresponde ao aplicativo escolhido.');
+      return app;
+    }
+    return internalApp(ws,accountId);
   }
 
   function customerInput(body,prev={}){
@@ -77,7 +90,7 @@ export function createCollector({store,billing,log=console}){
     if(full)Object.assign(out,{recurrings:recs.map(publicRecurring),charges:charges.sort((a,b)=>String(b.dueDate).localeCompare(String(a.dueDate))).map(publicCharge)});
     return out;
   }
-  const publicRecurring=r=>({id:r.id,customerId:r.customerId,description:r.description,amount:r.amount,frequency:r.frequency,frequencyName:FREQUENCIES[r.frequency],dayOfMonth:r.dayOfMonth,startDate:r.startDate,limit:r.limit,occurrences:r.occurrences,endDate:r.endDate,leadDays:r.leadDays,generated:r.generated||0,nextDueDate:r.nextDueDate,status:r.status,createdAt:r.createdAt});
+  const publicRecurring=r=>({id:r.id,customerId:r.customerId,accountId:r.accountId||null,appId:r.appId||null,description:r.description,amount:r.amount,frequency:r.frequency,frequencyName:FREQUENCIES[r.frequency],dayOfMonth:r.dayOfMonth,startDate:r.startDate,limit:r.limit,occurrences:r.occurrences,endDate:r.endDate,leadDays:r.leadDays,generated:r.generated||0,nextDueDate:r.nextDueDate,status:r.status,createdAt:r.createdAt});
 
   // Gera a cobrança do próximo vencimento de uma recorrência e avança a data.
   async function generateNext(r,{force=false}={}){
@@ -86,7 +99,7 @@ export function createCollector({store,billing,log=console}){
     if(!force&&addDays(today,r.leadDays)<r.nextDueDate)return null;
     const ws=await store.get('workspace',r.workspaceId);if(!ws||ws.suspended)return null;
     const customer=await store.get('customer',r.customerId);if(!customer||customer.archived)return null;
-    const app=await internalApp(ws,r.accountId);
+    const app=await destination(ws,r);
     const due=r.nextDueDate,label=due.split('-').reverse().slice(0,2).join('/');
     const charge=await billing.createCheckout(app,{amount:r.amount,description:`${r.description} · vence ${label}`,customer:{name:customer.name,email:customer.email||undefined},externalReference:r.id,source:'cobrador',extra:{customerId:customer.id,recurringId:r.id,dueDate:due}},`cobrador:${r.id}:${due}`);
     const generated=(r.generated||0)+1,next=nextDue(due,r.frequency,r.dayOfMonth);
@@ -133,12 +146,18 @@ export function createCollector({store,billing,log=console}){
     api.post('/collector/recurrings',route(async(req,res)=>{
       const customer=await own('customer',req.body?.customerId,req.ws);if(!customer)throw fail(400,'Escolha o cliente.');
       const input=recurringInput(req.body||{});
-      const r=await store.put('recurring',{id:randomId('rec',8),workspaceId:req.ws.id,customerId:customer.id,...input,nextDueDate:firstDue(input.startDate,input.frequency,input.dayOfMonth),generated:0,status:'active'});
+      const app=await destination(req.ws,req.body||{});
+      const r=await store.put('recurring',{id:randomId('rec',8),workspaceId:req.ws.id,customerId:customer.id,appId:app.id,accountId:app.accountId,...input,nextDueDate:firstDue(input.startDate,input.frequency,input.dayOfMonth),generated:0,status:'active'});
       await generateNext(r).catch(e=>log.warn?.('[cobrador] primeira cobrança não gerada',e.message));
       res.status(201).json(publicRecurring(await store.get('recurring',r.id)));
     }));
     api.patch('/collector/recurrings/:id',route(async(req,res)=>{
       const r=await own('recurring',req.params.id,req.ws);if(!r)throw fail(404,'Cobrança recorrente não encontrada.');
+      if(req.body?.action==='destination'){
+        if(['finished','canceled'].includes(r.status))throw fail(400,'Esta cobrança recorrente já terminou.');
+        const app=await destination(req.ws,req.body);
+        return res.json(publicRecurring(await store.put('recurring',{...r,appId:app.id,accountId:app.accountId})));
+      }
       const map={pause:'paused',resume:'active',cancel:'canceled'},status=map[req.body?.action];
       if(!status)throw fail(400,'Ação inválida.');if(['finished','canceled'].includes(r.status))throw fail(400,'Esta cobrança recorrente já terminou.');
       res.json(publicRecurring(await store.put('recurring',{...r,status})));
@@ -152,3 +171,4 @@ export function createCollector({store,billing,log=console}){
 
   return {install,sweep,generateNext};
 }
+

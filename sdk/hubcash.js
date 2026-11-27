@@ -15,6 +15,7 @@ export class HubCash{
     if(!baseUrl)throw new Error('HubCash: informe baseUrl (ex.: https://hubcash.up.railway.app).');
     this.apiKey=apiKey;this.baseUrl=String(baseUrl).replace(/\/$/,'');this.fetch=fetchImpl;
     this.checkouts={create:(body,opts)=>this.request('POST','/v1/checkouts',body,opts)};
+    this.pix={create:(body,opts)=>this.request('POST','/v1/pix',body,opts)};
     this.subscriptions={create:(body,opts)=>this.request('POST','/v1/subscriptions',body,opts),cancel:id=>this.request('POST',`/v1/subscriptions/${encodeURIComponent(id)}/cancel`)};
     this.charges={get:id=>this.request('GET',`/v1/charges/${encodeURIComponent(id)}`),list:(q={})=>this.request('GET','/v1/charges?'+new URLSearchParams(q))};
   }
@@ -37,3 +38,4 @@ export class HubCash{
     return JSON.parse(rawBody);
   }
 }
+

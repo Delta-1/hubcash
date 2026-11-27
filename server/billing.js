@@ -19,7 +19,7 @@ const todayBRT=()=>new Date(Date.now()-3*3600e3).toISOString().slice(0,10);
 export const effectiveStatus=c=>c.status!=='pending'?c.status:c.expiresAt&&Date.parse(c.expiresAt)<Date.now()?'expired':c.dueDate&&c.dueDate<todayBRT()?'overdue':c.status;
 const paidTotal=c=>Math.round((c.payments||[]).filter(p=>p.status==='paid').reduce((t,p)=>t+Number(p.amount||0),0)*100)/100;
 export function publicCharge(c){
-  return {id:c.id,object:c.kind,source:c.source||'api',mode:c.fixed?'fixed':'once',dueDate:c.dueDate||null,customerId:c.customerId||null,recurringId:c.recurringId||null,expiresAt:c.expiresAt||null,paidCount:(c.payments||[]).filter(p=>p.status==='paid').length,paidTotal:paidTotal(c),status:effectiveStatus(c),amount:c.amount,currency:c.currency,description:c.description,intervalMonths:c.intervalMonths||null,customer:c.customer,externalReference:c.externalReference||null,checkoutUrl:c.checkoutUrl||null,paidAt:c.paidAt||null,lastPaymentAt:c.lastPaymentAt||null,payments:(c.payments||[]).map(p=>({id:p.id,status:p.status,amount:p.amount,at:p.at})),appId:c.appId,createdAt:c.createdAt,updatedAt:c.updatedAt};
+  return {id:c.id,object:c.kind,paymentMethod:c.paymentMethod||null,pix:c.pix||null,source:c.source||'api',mode:c.fixed?'fixed':'once',dueDate:c.dueDate||null,customerId:c.customerId||null,recurringId:c.recurringId||null,expiresAt:c.expiresAt||null,paidCount:(c.payments||[]).filter(p=>p.status==='paid').length,paidTotal:paidTotal(c),status:effectiveStatus(c),amount:c.amount,currency:c.currency,description:c.description,intervalMonths:c.intervalMonths||null,customer:c.customer,externalReference:c.externalReference||null,checkoutUrl:c.checkoutUrl||null,paidAt:c.paidAt||null,lastPaymentAt:c.lastPaymentAt||null,payments:(c.payments||[]).map(p=>({id:p.id,status:p.status,amount:p.amount,at:p.at})),appId:c.appId,accountId:c.accountId,createdAt:c.createdAt,updatedAt:c.updatedAt};
 }
 
 export function createBilling({store,mp,vault,publicUrl,fetchImpl=globalThis.fetch,log=console}){
@@ -59,6 +59,31 @@ export function createBilling({store,mp,vault,publicUrl,fetchImpl=globalThis.fet
     });
   }
 
+  async function createPix(app,body,idemKey){
+    const amount=money(body.amount),description=text(body.description,'description',120);
+    const customer={email:email(body.customer?.email),name:text(body.customer?.name,'customer.name',120,false)||null};
+    const externalReference=text(body.externalReference,'externalReference',120,false)||null;
+    const minutes=Number(body.expiresInMinutes??2880);
+    if(!Number.isInteger(minutes)||minutes<30||minutes>43200)throw fail(400,'A validade do Pix deve ficar entre 30 minutos e 30 dias.');
+    return idempotent(app,idemKey,async()=>{
+      const {account,token}=await accountToken(app.accountId,app.workspaceId);
+      const id=idemKey?'pix_'+sha256(app.id+':'+idemKey).slice(0,40):randomId('pix');
+      const expiresAt=new Date(Date.now()+minutes*60e3).toISOString();
+      const p=await mp.createPayment(token,{
+        transaction_amount:amount,payment_method_id:'pix',description,external_reference:id,
+        date_of_expiration:mpDate(expiresAt),payer:{email:customer.email,...(customer.name?{first_name:customer.name}:{})},
+        notification_url:`${base}/webhooks/mercadopago/${account.id}`,
+        metadata:{hubcash_charge_id:id,hubcash_app_id:app.id},
+      },id);
+      const tx=p.point_of_interaction?.transaction_data||{};
+      if(!p.id||!tx.qr_code)throw fail(502,'O Mercado Pago não retornou o código Pix.');
+      return store.put('charge',{id,kind:'checkout',paymentMethod:'pix',workspaceId:app.workspaceId,appId:app.id,
+        accountId:account.id,status:PAYMENT_STATUS[p.status]||'pending',amount,currency:'BRL',description,customer,
+        externalReference,mpId:String(p.id),expiresAt:p.date_of_expiration||expiresAt,
+        checkoutUrl:tx.ticket_url||null,pix:{copyPaste:tx.qr_code,qrBase64:tx.qr_code_base64||null,ticketUrl:tx.ticket_url||null},payments:[]});
+    });
+  }
+
   async function createSubscription(app,body,idemKey){
     const amount=money(body.amount),description=text(body.description,'description',120),customer={email:email(body.customer?.email),name:text(body.customer?.name,'customer.name',120,false)||null};
     const intervalMonths=Number(body.intervalMonths||1);if(!INTERVALS.includes(intervalMonths))throw fail(400,'intervalMonths deve ser 1, 2, 3, 6 ou 12.');
@@ -77,7 +102,8 @@ export function createBilling({store,mp,vault,publicUrl,fetchImpl=globalThis.fet
     if(charge.kind!=='checkout')throw fail(400,'Use cancelar para assinaturas.');
     if(!['active','pending'].includes(effectiveStatus(charge)))return charge;
     const {token}=await accountToken(charge.accountId,charge.workspaceId);
-    const now=mpDate(Date.now());await mp.updatePreference(token,charge.mpId,{expires:true,expiration_date_from:mpDate(Date.now()-120e3),expiration_date_to:now});
+    if(charge.paymentMethod==='pix')await mp.cancelPayment(token,charge.mpId);
+    else {const now=mpDate(Date.now());await mp.updatePreference(token,charge.mpId,{expires:true,expiration_date_from:mpDate(Date.now()-120e3),expiration_date_to:now});}
     const out=await store.put('charge',{...charge,status:'inactive',deactivatedAt:new Date().toISOString()});notifyApp(out,'charge.deactivated');return out;
   }
 
@@ -138,5 +164,6 @@ export function createBilling({store,mp,vault,publicUrl,fetchImpl=globalThis.fet
     }catch(e){log.error?.('[hubcash] webhook',type,dataId,e.message);}}};
   }
 
-  return {createCheckout,createSubscription,cancelSubscription,deactivateCheckout,receiveWebhook,notifyApp,applyPayment,applyPreapproval};
+  return {createCheckout,createPix,createSubscription,cancelSubscription,deactivateCheckout,receiveWebhook,notifyApp,applyPayment,applyPreapproval};
 }
+

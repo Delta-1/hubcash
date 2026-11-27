@@ -21,6 +21,8 @@ export function createMercadoPago({fetchImpl=globalThis.fetch,base=MP_API}={}){
     getPreapproval:(token,id)=>call(token,'GET','/preapproval/'+encodeURIComponent(id)),
     updatePreapproval:(token,id,body)=>call(token,'PUT','/preapproval/'+encodeURIComponent(id),body),
     getPayment:(token,id)=>call(token,'GET','/v1/payments/'+encodeURIComponent(id)),
+    createPayment:(token,body,key)=>call(token,'POST','/v1/payments',body,key),
+    cancelPayment:(token,id)=>call(token,'PUT','/v1/payments/'+encodeURIComponent(id),{status:'cancelled'}),
     getAuthorizedPayment:(token,id)=>call(token,'GET','/authorized_payments/'+encodeURIComponent(id)),
     whoami:token=>call(token,'GET','/users/me'),
   };
@@ -35,3 +37,4 @@ export function verifyMpSignature({secret,signature,requestId,dataId}){
   const id=/[a-z]/i.test(String(dataId))?String(dataId).toLowerCase():String(dataId);
   return safeEqual(parts.v1,hmacHex(secret,`id:${id};request-id:${requestId};ts:${parts.ts};`));
 }
+

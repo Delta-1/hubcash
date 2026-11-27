@@ -20,6 +20,8 @@ function fakeMp(){
     async updatePreapproval(t,id,b){calls.push(['update',id,b]);const p=preapprovals.get(id);p.status=b.status;return p;},
     async getPreapproval(t,id){return preapprovals.get(id);},
     async getPayment(t,id){return payments.get(String(id));},
+    async createPayment(t,b,key){calls.push(['pix',b,key]);const p={id:1000+calls.length,status:'pending',external_reference:b.external_reference,transaction_amount:b.transaction_amount,date_of_expiration:b.date_of_expiration,point_of_interaction:{transaction_data:{qr_code:'000201PIX-TESTE',qr_code_base64:'cXItZmljdGljaW8=',ticket_url:'https://mp.test/pix'}}};payments.set(String(p.id),p);return p;},
+    async cancelPayment(t,id){calls.push(['cancel-pix',id]);return {id,status:'cancelled'};},
     async getAuthorizedPayment(){return {};},
   };
 }
@@ -264,5 +266,61 @@ test('cobrador: varredura gera só o que entra na antecedência e não duplica',
     await t.call('PATCH','/api/collector/recurrings/'+rec.id,{action:'pause'},t.adm);
     const r2=await t.store.get('recurring',rec.id);await t.store.put('recurring',{...r2,nextDueDate:today});
     assert.equal(await t.app.collector.sweep(),0);
+  }finally{t.close();}
+});
+
+
+test('Pix: código, idempotência, isolamento e confirmação assinada',async()=>{
+  const t=await setup();try{
+    const hc=new HubCash({apiKey:t.created.apiKey,baseUrl:t.base});
+    const body={amount:85.60,description:'Pedido VOX',customer:{email:'cliente@example.test'},externalReference:'pedido-vox'};
+    const c=await hc.pix.create(body,{idempotencyKey:'pedido-vox'});
+    const again=await hc.pix.create(body,{idempotencyKey:'pedido-vox'});
+    assert.equal(c.id,again.id);assert.equal(t.mp.calls.filter(c=>c[0]==='pix').length,1);
+    assert.equal(c.pix.copyPaste,'000201PIX-TESTE');assert.equal(c.paymentMethod,'pix');
+    const p=t.mp.calls.find(c=>c[0]==='pix')[1];assert.equal(p.transaction_amount,85.6);assert.equal(p.payment_method_id,'pix');
+    assert.equal(p.notification_url,`https://hubcash.test/webhooks/mercadopago/${t.account.id}`);
+    const other=(await t.call('POST','/api/apps',{name:'Outro app',accountId:t.account.id},t.adm)).body;
+    assert.equal((await t.call('GET','/v1/charges/'+c.id,null,{authorization:'Bearer '+other.apiKey})).status,404);
+    await assert.rejects(()=>hc.pix.create({...body,amount:-1}),/maior que zero/);
+    const stored=await t.store.get('charge',c.id);
+    t.mp.payments.set(stored.mpId,{id:Number(stored.mpId),status:'approved',external_reference:c.id,transaction_amount:85.6,date_approved:new Date().toISOString()});
+    const update=await t.call('POST','/webhooks/mercadopago/'+t.account.id+'?data.id='+stored.mpId+'&type=payment',{type:'payment',data:{id:stored.mpId}},{'x-signature':mpSignature(stored.mpId,'pix-event'),'x-request-id':'pix-event'});assert.equal(update.status,200);await wait();
+    const paid=await hc.charges.get(c.id);assert.equal(paid.status,'paid');assert.equal(paid.paidTotal,85.6);
+    const hook=t.delivered.find(d=>d.opts.headers['x-hubcash-event']==='charge.paid');
+    assert.equal(HubCash.verifyWebhook(hook.opts.body,hook.opts.headers['x-hubcash-signature'],t.created.webhookSecret).data.externalReference,'pedido-vox');
+  }finally{t.close();}
+});
+
+test('verificação de conta consulta a credencial sem criar cobrança e respeita a empresa',async()=>{
+  const t=await setup();try{
+    assert.equal((await t.call('POST','/api/accounts/'+t.account.id+'/verify',{},t.adm)).body.ok,true);
+    assert.equal(t.mp.calls.length,0);
+    const other=await t.login({sub:'outra-pessoa',email:'outra@example.test',name:'Outra'});
+    assert.equal((await t.call('POST','/api/accounts/'+t.account.id+'/verify',{},other)).status,404);
+    const c=await t.call('GET','/v1/connection',null,{authorization:'Bearer '+t.created.apiKey});
+    assert.equal(c.body.account.name,'UWY');assert.ok(!JSON.stringify(c.body).includes('APP_USR-'));
+  }finally{t.close();}
+});
+
+test('cobrador fixa aplicativo/conta; futuras cobranças não mudam quando outra conta é criada',async()=>{
+  const t=await setup();try{
+    const second=(await t.call('POST','/api/accounts',{name:'VOX',mode:'live',accessToken:'APP_USR-'+'2'.repeat(30)},t.adm)).body;
+    const secondApp=(await t.call('POST','/api/apps',{name:'VOX',accountId:second.id},t.adm)).body;
+    const customer=(await t.call('POST','/api/collector/customers',{name:'Cliente'},t.adm)).body;
+    const body={customerId:customer.id,description:'Mensalidade',amount:50,frequency:'weekly',startDate:'2099-01-01'};
+    assert.equal((await t.call('POST','/api/collector/recurrings',body,t.adm)).status,400);
+    const rec=(await t.call('POST','/api/collector/recurrings',{...body,appId:secondApp.id},t.adm)).body;
+    assert.equal(rec.accountId,second.id);assert.equal(rec.appId,secondApp.id);
+    const charge=(await t.call('POST','/api/collector/recurrings/'+rec.id+'/generate',{},t.adm)).body;
+    assert.equal(charge.accountId,second.id);assert.equal(charge.appId,secondApp.id);
+    assert.equal((await t.call('PATCH','/api/collector/recurrings/'+rec.id,{action:'destination',appId:t.created.id,accountId:second.id},t.adm)).status,400);
+    await t.call('PATCH','/api/collector/recurrings/'+rec.id,{action:'destination',appId:t.created.id},t.adm);
+    const next=(await t.call('POST','/api/collector/recurrings/'+rec.id+'/generate',{},t.adm)).body;
+    assert.equal(next.accountId,t.account.id);assert.equal(next.appId,t.created.id);
+    assert.equal((await t.store.get('charge',charge.id)).accountId,second.id);
+    const other=await t.login({sub:'outra-empresa',email:'outro@example.test',name:'Outro'});
+    const outsider=(await t.call('POST','/api/collector/customers',{name:'Cliente alheio'},other)).body;
+    assert.equal((await t.call('POST','/api/collector/recurrings',{...body,customerId:outsider.id,appId:secondApp.id},other)).status,400);
   }finally{t.close();}
 });
