@@ -1,7 +1,8 @@
-import {useCallback,useEffect,useState} from 'react';
+import {useCallback,useEffect,useRef,useState} from 'react';
 import {Tutorial} from './Tutorial.jsx';
 import {Maquininha} from './Maquininha.jsx';
 import {Cobrador} from './Cobrador.jsx';
+import {accountLabel,appLabel} from './Destinations.jsx';
 import {LayoutDashboard,Receipt,Boxes,Landmark,Code2,MessageCircle,LogOut,Plus,Copy,RefreshCw,Wallet,ShieldCheck,Smartphone,Repeat} from 'lucide-react';
 
 async function api(path,body,method=body?'POST':'GET'){
@@ -52,32 +53,56 @@ function Overview(){
   </>;
 }
 
-function Charges({rows,apps=[],onCancel}){
+function Charges({rows,apps=[],accounts=[],onCancel}){
   if(!rows?.length)return <p className="hc-empty">Nenhuma cobrança ainda.</p>;
-  const name=id=>apps.find(a=>a.id===id)?.name;
-  return <table className="hc-table"><thead><tr><th>Cobrança</th><th>Cliente</th><th>Valor</th><th>Status</th><th>Criada</th>{onCancel&&<th/>}</tr></thead><tbody>{rows.map(c=><tr key={c.id}>
-    <td>{c.description}<small>{c.object==='subscription'?'Assinatura':c.mode==='fixed'?'Fixa · '+c.paidCount+' pagamento'+(c.paidCount===1?'':'s'):'Pagamento único'}{name(c.appId)?' · '+name(c.appId):''}{c.externalReference?' · '+c.externalReference:''}</small></td>
+  return <table className="hc-table"><thead><tr><th>Cobrança</th><th>Cliente</th><th>Valor</th><th>Status</th><th>Criada</th>{onCancel&&<th/>}</tr></thead><tbody>{rows.map(c=>{
+    const app=apps.find(a=>a.id===c.appId);
+    const account=accounts.find(a=>a.id===c.accountId);
+    return <tr key={c.id}>
+    <td>{c.description}<small>{c.object==='subscription'?'Assinatura':c.mode==='fixed'?'Fixa · '+c.paidCount+' pagamento'+(c.paidCount===1?'':'s'):'Pagamento único'}{c.externalReference?' · '+c.externalReference:''}</small>{app&&<small>App · {appLabel(app)}</small>}{account&&<small>Recebe em · {accountLabel(account)}</small>}</td>
     <td>{c.customer?.name||c.customer?.email}<small>{c.customer?.name?c.customer.email:''}</small></td>
     <td>{brl(c.amount)}<small>{c.object==='subscription'?'por '+INTERVAL[c.intervalMonths]:''}</small></td>
     <td><Pill s={c.status}/>{c.checkoutUrl&&(c.status==='pending'||(c.mode==='fixed'&&c.status==='active'))&&<small><a className="hc-link" href={c.checkoutUrl} target="_blank" rel="noreferrer">link de pagamento</a></small>}</td>
     <td>{date(c.createdAt)}</td>
     {onCancel&&<td>{c.object==='subscription'&&c.status!=='canceled'&&<button className="hc-btn ghost small" onClick={()=>onCancel(c)}>Cancelar</button>}</td>}
-  </tr>)}</tbody></table>;
+  </tr>;})}</tbody></table>;
 }
 
 function ChargesPage({notify}){
   const [rows,setRows]=useState(null),[apps,setApps]=useState([]),[err,setErr]=useState(''),[open,setOpen]=useState(false),[kind,setKind]=useState('checkout'),[busy,setBusy]=useState(false),[created,setCreated]=useState(null);
-  const load=useCallback(()=>Promise.all([api('/charges'),api('/apps')]).then(([c,a])=>{setRows(c.data);setApps(a.data);}).catch(e=>setErr(e.message)),[]);
-  useEffect(()=>{load();},[load]);
+  const [accounts,setAccounts]=useState([]),[appFilter,setAppFilter]=useState('');
+  const requested=useRef(0);
+  const load=useCallback(async()=>{
+    const request=++requested.current;
+    setErr('');
+    try{
+      const query=appFilter?'?'+new URLSearchParams({appId:appFilter}):'';
+      const [charges,applications,receivingAccounts]=await Promise.all([api('/charges'+query),api('/apps'),api('/accounts')]);
+      if(request!==requested.current)return;
+      setRows(charges.data);
+      setApps(applications.data);
+      setAccounts(receivingAccounts.data);
+    }catch(e){if(request===requested.current)setErr(e.message);}
+  },[appFilter]);
+  useEffect(()=>{load();return ()=>{requested.current++;};},[load]);
+  const activeApps=apps.filter(app=>!app.disabled);
   return <>
     <div className="hc-title"><div><h1>Cobranças</h1><p>Tudo o que os apps e você cobraram pelo HubCash.</p></div><div className="hc-row"><button className="hc-btn ghost" onClick={load}><RefreshCw size={15}/> Atualizar</button><button className="hc-btn" onClick={()=>setOpen(!open)}><Plus size={16}/> Nova cobrança</button></div></div>
     <Err e={err}/>
     {created&&<div className="hc-secret"><b>Link de pagamento criado. Envie para o cliente:</b><code>{created.checkoutUrl}</code><div className="hc-row"><button className="hc-btn small" onClick={()=>copy(created.checkoutUrl,notify)}><Copy size={14}/> Copiar link</button><button className="hc-btn ghost small" onClick={()=>setCreated(null)}>Fechar</button></div></div>}
     {open&&<form className="hc-panel" onSubmit={async e=>{e.preventDefault();setBusy(true);setErr('');const f=fields(e);try{const c=await api('/charges',{appId:f.appId,kind,amount:Number(String(f.amount).replace(',','.')),description:f.description,intervalMonths:Number(f.intervalMonths||1),customer:{email:f.email,name:f.name},externalReference:f.externalReference||undefined,returnUrl:f.returnUrl||undefined});setCreated(c);setOpen(false);load();}catch(x){setErr(x.message);}finally{setBusy(false);}}}>
       <h2>Nova cobrança</h2>
-      {apps===null?<p className="hc-muted">Carregando apps…</p>:!apps.length?<p className="hc-muted">Crie um app antes, na aba Apps.</p>:<div className="hc-form">
+      {!activeApps.length?<p className="hc-muted">Cadastre ou ative um app na aba Apps.</p>:<div className="hc-form">
+        <label className="full">App e conta de recebimento
+          <select name="appId" required defaultValue={activeApps.some(a=>a.id===appFilter)?appFilter:''}>
+            <option value="" disabled>Escolha o aplicativo</option>
+            {activeApps.map(app=>{
+              const account=accounts.find(a=>a.id===app.accountId);
+              return <option key={app.id} value={app.id} disabled={!account}>{appLabel(app)}{account?' → '+accountLabel(account):' · conta indisponível'}</option>;
+            })}
+          </select>
+        </label>
         <label>Tipo<select value={kind} onChange={e=>setKind(e.target.value)}><option value="checkout">Pagamento único (Pix, boleto, cartão)</option><option value="subscription">Assinatura recorrente (cartão)</option></select></label>
-        <label>App<select name="appId" required>{apps.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
         <label>Descrição<input name="description" required maxLength={120} placeholder="Ex.: OLUNE · Plano Anual"/></label>
         <label>Valor (R$)<input name="amount" required inputMode="decimal" placeholder="200,00"/></label>
         {kind==='subscription'&&<label>Repetir a cada<select name="intervalMonths" defaultValue="1">{[1,2,3,6,12].map(m=><option key={m} value={m}>{INTERVAL[m]}</option>)}</select></label>}
@@ -88,31 +113,58 @@ function ChargesPage({notify}){
         <div className="full hc-row"><button className="hc-btn" disabled={busy}>{busy?'Criando…':'Gerar link de pagamento'}</button><button type="button" className="hc-btn ghost" onClick={()=>setOpen(false)}>Cancelar</button></div>
       </div>}
     </form>}
-    <div className="hc-panel">{rows?<Charges rows={rows} apps={apps} onCancel={async c=>{if(!confirm('Cancelar a assinatura de '+(c.customer?.email)+'? O Mercado Pago para de cobrar.'))return;try{await api('/charges/'+c.id+'/cancel',{});notify('Assinatura cancelada.');load();}catch(x){setErr(x.message);}}}/>:<p className="hc-muted">Carregando…</p>}</div>
+    <div className="hc-panel">
+      {apps.length>0&&<label className="hc-charge-filter">Filtrar por app ou cliente
+        <select value={appFilter} onChange={e=>{requested.current++;setAppFilter(e.target.value);setRows(null);}}>
+          <option value="">Todos os aplicativos</option>
+          {apps.map(app=><option key={app.id} value={app.id}>{appLabel(app)}</option>)}
+        </select>
+      </label>}
+      {rows?<Charges rows={rows} apps={apps} accounts={accounts} onCancel={async c=>{if(!confirm('Cancelar a assinatura de '+(c.customer?.email)+'? O Mercado Pago para de cobrar.'))return;try{await api('/charges/'+c.id+'/cancel',{});notify('Assinatura cancelada.');load();}catch(x){setErr(x.message);}}}/>:<p className="hc-muted">Carregando…</p>}</div>
   </>;
 }
 
 function AppsPage({notify}){
   const [apps,setApps]=useState(null),[accounts,setAccounts]=useState(null),[err,setErr]=useState(''),[secret,setSecret]=useState(null),[busy,setBusy]=useState(false);
+  const [editing,setEditing]=useState(null);
   const load=useCallback(()=>Promise.all([api('/apps'),api('/accounts')]).then(([a,b])=>{setApps(a.data);setAccounts(b.data);}).catch(e=>setErr(e.message)),[]);
   useEffect(()=>{load();},[load]);
   return <>
-    <div className="hc-title"><div><h1>Apps</h1><p>Cada app da UWY que cobra pelo HubCash tem a sua chave de API.</p></div></div>
+    <div className="hc-title"><div><h1>Apps</h1><p>Cada aplicativo tem uma chave de API, uma conta de recebimento e pode ser identificado pelo cliente.</p></div></div>
     <Err e={err}/>
     {secret&&<div className="hc-secret"><b>Guarde agora: estes valores não aparecem de novo.</b>
       {secret.apiKey&&<><span className="hc-muted">Chave de API (HUBCASH_API_KEY)</span><code>{secret.apiKey}</code></>}
       {secret.webhookSecret&&<><span className="hc-muted">Segredo do webhook (HUBCASH_WEBHOOK_SECRET)</span><code>{secret.webhookSecret}</code></>}
       <div className="hc-row">{secret.apiKey&&<button className="hc-btn small" onClick={()=>copy(secret.apiKey,notify)}><Copy size={14}/> Copiar chave</button>}{secret.webhookSecret&&<button className="hc-btn small" onClick={()=>copy(secret.webhookSecret,notify)}><Copy size={14}/> Copiar segredo</button>}<button className="hc-btn ghost small" onClick={()=>setSecret(null)}>Já guardei</button></div></div>}
-    <form className="hc-panel" onSubmit={async e=>{e.preventDefault();setBusy(true);setErr('');const form=e.currentTarget,f=fields(e);try{setSecret(await api('/apps',{name:f.name,accountId:f.accountId,webhookUrl:f.webhookUrl||null}));form.reset();load();}catch(x){setErr(x.message);}finally{setBusy(false);}}}>
+    <form className="hc-panel" onSubmit={async e=>{e.preventDefault();setBusy(true);setErr('');const form=e.currentTarget,f=fields(e);try{setSecret(await api('/apps',{name:f.name,customerLabel:f.customerLabel,accountId:f.accountId,webhookUrl:f.webhookUrl||null}));form.reset();load();}catch(x){setErr(x.message);}finally{setBusy(false);}}}>
       <h2>Novo app</h2>
       {accounts===null?<p className="hc-muted">Carregando contas…</p>:!accounts.length?<p className="hc-muted">Cadastre uma conta do Mercado Pago antes.</p>:<div className="hc-form">
         <label>Nome<input name="name" required placeholder="OLUNE"/></label>
-        <label>Recebe na conta<select name="accountId">{accounts.map(a=><option key={a.id} value={a.id}>{a.name} ({a.mode==='live'?'produção':'teste'})</option>)}</select></label>
+        <label>Cliente responsável <small>(opcional)</small><input name="customerLabel" maxLength={120} placeholder="Ex.: Loja Vox"/></label>
+        <label className="full">Conta de recebimento<select name="accountId" required defaultValue="">
+          <option value="" disabled>Escolha a conta do Mercado Pago</option>
+          {accounts.map(a=><option key={a.id} value={a.id}>{accountLabel(a)}</option>)}
+        </select></label>
         <label className="full">Webhook do app <small>(opcional: o HubCash avisa aqui quando um pagamento muda)</small><input name="webhookUrl" type="url" placeholder="https://olune.up.railway.app/api/billing/hubcash"/></label>
         <div className="full"><button className="hc-btn" disabled={busy}>{busy?'Criando…':'Criar app e gerar chave'}</button></div>
       </div>}
     </form>
-    <div className="hc-panel"><h2>Apps cadastrados</h2>{apps===null?<p className="hc-muted">Carregando apps…</p>:!apps.length?<p className="hc-empty">Nenhum app ainda.</p>:<table className="hc-table"><thead><tr><th>App</th><th>Chave</th><th>Webhook</th><th/></tr></thead><tbody>{apps.map(a=><tr key={a.id}><td>{a.name}<small>{accounts?.find(x=>x.id===a.accountId)?.name}</small></td><td><code>{a.keyPrefix}…</code></td><td><small>{a.webhookUrl||'—'}</small></td><td><button className="hc-btn ghost small" onClick={async()=>{if(!confirm('Gerar uma chave nova para '+a.name+'? A antiga para de funcionar na hora.'))return;try{setSecret(await api('/apps/'+a.id+'/rotate-key',{}));load();}catch(x){setErr(x.message);}}}>Trocar chave</button></td></tr>)}</tbody></table>}</div>
+    {editing&&<form className="hc-panel" key={editing.id} onSubmit={async e=>{
+      e.preventDefault();setBusy(true);setErr('');
+      const {customerLabel}=fields(e);
+      try{
+        const updated=await api('/apps/'+editing.id,{customerLabel},'PATCH');
+        setApps(current=>current.map(app=>app.id===updated.id?updated:app));
+        setEditing(null);notify('Identificação do cliente atualizada.');
+      }catch(x){setErr(x.message);}finally{setBusy(false);}
+    }}>
+      <h2>Cliente responsável por {editing.name}</h2>
+      <div className="hc-form">
+        <label className="full">Cliente responsável<input autoFocus name="customerLabel" maxLength={120} defaultValue={editing.customerLabel||''}/></label>
+        <div className="full hc-row"><button className="hc-btn" disabled={busy}>Salvar identificação</button><button type="button" className="hc-btn ghost" disabled={busy} onClick={()=>setEditing(null)}>Cancelar</button></div>
+      </div>
+    </form>}
+    <div className="hc-panel"><h2>Apps cadastrados</h2>{apps===null?<p className="hc-muted">Carregando apps…</p>:!apps.length?<p className="hc-empty">Nenhum app ainda.</p>:<table className="hc-table"><thead><tr><th>App</th><th>Chave</th><th>Webhook</th><th/></tr></thead><tbody>{apps.map(a=><tr key={a.id}><td>{a.name}{a.customerLabel&&<small>Cliente · {a.customerLabel}</small>}<small>{accounts?.find(x=>x.id===a.accountId)?.name}</small></td><td><code>{a.keyPrefix}…</code></td><td><small>{a.webhookUrl||'—'}</small></td><td><div className="hc-row"><button className="hc-btn ghost small" disabled={busy} onClick={()=>setEditing(a)}>Editar cliente</button><button className="hc-btn ghost small" disabled={busy} onClick={async()=>{if(!confirm('Gerar uma chave nova para '+a.name+'? A antiga para de funcionar na hora.'))return;try{setSecret(await api('/apps/'+a.id+'/rotate-key',{}));load();}catch(x){setErr(x.message);}}}>Trocar chave</button></div></td></tr>)}</tbody></table>}</div>
   </>;
 }
 
@@ -205,7 +257,11 @@ function AdminPage({notify,me}){
   </>;
 }
 
-function QuickPage({notify}){const [accounts,setAccounts]=useState(null);useEffect(()=>{api('/accounts').then(d=>setAccounts(d.data)).catch(()=>setAccounts([]));},[]);return <Maquininha api={api} notify={notify} accounts={accounts}/>;}
+function QuickPage({notify}){
+  const [accounts,setAccounts]=useState(null),[err,setErr]=useState('');
+  useEffect(()=>{api('/accounts').then(d=>setAccounts(d.data)).catch(e=>setErr(e.message));},[]);
+  return err?<Err e={err}/>:<Maquininha api={api} notify={notify} accounts={accounts}/>;
+}
 
 const PAGES=[['tutorial','Como configurar',Code2],['maquininha','Cobrar agora',Smartphone],['cobrador','Cobrador',Repeat],['overview','Visão geral',LayoutDashboard],['charges','Cobranças',Receipt],['apps','Apps',Boxes],['accounts','Contas Mercado Pago',Landmark],['integration','Integração',Code2]];
 

@@ -353,3 +353,46 @@ test('cobrador fixa aplicativo/conta; futuras cobranças não mudam quando outra
     assert.equal((await t.call('POST','/api/collector/recurrings',{...body,customerId:outsider.id,appId:secondApp.id},other)).status,400);
   }finally{t.close();}
 });
+
+test('maquininha exige destino entre várias contas e usa só a credencial da conta escolhida',async()=>{
+  const t=await setup();try{
+    const token='APP_USR-'+'2'.repeat(30);
+    const {body:vox}=await t.call('POST','/api/accounts',{name:'VOX',mode:'live',accessToken:token},t.adm);
+    const other=await t.login({sub:'linky-user-2',email:'outra@empresa.co',name:'Outra Empresa'});
+    const {body:foreign}=await t.call('POST','/api/accounts',{name:'Outra',accessToken:token},other);
+    assert.equal((await t.call('POST','/api/quick-charge',{amount:50},t.adm)).status,400);
+    assert.equal((await t.call('POST','/api/quick-charge',{amount:50,accountId:foreign.id},t.adm)).status,400);
+    assert.equal(t.mp.calls.length,0);
+    const createPreference=t.mp.createPreference;
+    t.mp.createPreference=(used,body)=>{
+      assert.equal(used,token);
+      return createPreference(used,body);
+    };
+    const result=await t.call('POST','/api/quick-charge',{amount:50,accountId:vox.id},t.adm);
+    assert.equal(result.status,201);
+    assert.equal(result.body.accountId,vox.id);
+    assert.equal(t.mp.calls[0][1].notification_url,'https://hubcash.test/webhooks/mercadopago/'+vox.id);
+  }finally{t.close();}
+});
+
+test('identificação do cliente no app existente preserva chave, histórico e isolamento',async()=>{
+  const t=await setup();try{
+    const auth={authorization:'Bearer '+t.created.apiKey};
+    const charge=await t.call('POST','/v1/checkouts',{amount:50,description:'Pedido existente',customer:{email:'a@b.co'}},auth);
+    assert.equal(charge.status,201);
+    const endpoint='/api/apps/'+t.created.id;
+    const updated=await t.call('PATCH',endpoint,{customerLabel:'  Loja Vox  '},t.adm);
+    assert.equal(updated.status,200);
+    assert.equal(updated.body.customerLabel,'Loja Vox');
+    assert.equal(updated.body.keyPrefix,t.created.keyPrefix);
+    assert.equal(updated.body.accountId,t.account.id);
+    assert.equal(updated.body.webhookUrl,t.created.webhookUrl);
+    assert.ok(!('apiKey' in updated.body));
+    assert.equal((await t.call('GET','/v1/charges/'+charge.body.id,null,auth)).status,200);
+    assert.deepEqual((await t.call('GET','/api/charges?appId='+t.created.id,null,t.adm)).body.data.map(c=>c.id),[charge.body.id]);
+    assert.equal((await t.call('PATCH',endpoint,{customerLabel:'x'.repeat(121)},t.adm)).status,400);
+    const other=await t.login({sub:'linky-user-2',email:'outra@empresa.co',name:'Outra Empresa'});
+    assert.equal((await t.call('PATCH',endpoint,{customerLabel:'Outro'},other)).status,404);
+    assert.equal((await t.call('GET','/api/apps',null,t.adm)).body.data[0].customerLabel,'Loja Vox');
+  }finally{t.close();}
+});

@@ -18,12 +18,15 @@ export function Tutorial({go,notify}){
       <button className="hc-btn ghost" onClick={()=>go('accounts')}>Ver minhas contas</button>
     </section>
     <section className="hc-panel"><h2>3. Conecte o aplicativo certo</h2>
-      <p>Abra <b>Apps</b>, dê um nome ao aplicativo e escolha a conta que vai receber o dinheiro.</p>
+      <p>Abra <b>Apps</b>, dê um nome ao aplicativo, identifique o cliente responsável e escolha a conta que vai receber o dinheiro.</p>
       <p>Para o Vox, selecione a conta <b>VOX</b>. No webhook do app, cole:</p>
       <p><code>https://vox.uwy.app/api/webhooks/hubcash</code> <button className="hc-btn ghost small" onClick={()=>copy('https://vox.uwy.app/api/webhooks/hubcash')}><Copy size={13}/> Copiar</button></p>
       <p>Clique em <b>Criar app e gerar chave</b>. Guarde a chave do app e o segredo do webhook que aparecerem. Eles conectam o aplicativo ao HubCash e aparecem somente nessa hora.</p>
-      <p className="hc-muted">Já existe um app? Confira a conta indicada abaixo do nome antes de criar outro. “Trocar chave” desativa a anterior.</p>
+      <p className="hc-muted">Para um app existente, use “Editar cliente” e confira a conta abaixo do nome. Em Cobranças, filtre pelo app para ver o histórico dele.</p>
       <button className="hc-btn" onClick={()=>go('apps')}>Abrir Apps <ArrowRight size={15}/></button>
+    </section>
+    <section className="hc-panel"><h2>Configurar para um cliente</h2>
+      <p>O responsável pode criar sua própria conta no HubCash com LINKY, conectar o Mercado Pago dele e cadastrar o aplicativo. No servidor do aplicativo, use a chave HubCash desse app para que as cobranças sejam recebidas na conta escolhida.</p>
     </section>
     <section className="hc-panel"><h2>Como saber se deu certo?</h2>
       <p><b>Conta conectada:</b> o nome aparece em Contas Mercado Pago. Use “Verificar conexão” para conferir a chave.</p>

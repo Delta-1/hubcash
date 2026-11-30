@@ -1,4 +1,5 @@
 import {useCallback,useEffect,useState} from 'react';
+import {accountLabel,appLabel} from './Destinations.jsx';
 import {Plus,ChevronLeft,Copy,MessageCircle,Pause,Play,X,Zap,Repeat} from 'lucide-react';
 
 const brl=v=>Number(v||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
@@ -16,17 +17,20 @@ function waLink(customer,charge){
   return (customer.phone?'https://wa.me/'+customer.phone:'https://wa.me/')+'?text='+encodeURIComponent(text);
 }
 
-function DestinationPicker({value,onChange,accounts,apps,label='Receber em'}){
+function DestinationPicker({value,onChange,accounts,apps,label='Conta de recebimento'}){
   return <label>{label}<select required value={value} onChange={e=>onChange(e.target.value)}>
-    <option value="">Escolha o aplicativo ou a conta</option>
-    <optgroup label="Aplicativos">{apps.filter(a=>!a.disabled).map(a=><option key={a.id} value={'app:'+a.id}>{a.name} → {accounts.find(c=>c.id===a.accountId)?.name||'conta indisponível'}</option>)}</optgroup>
-    <optgroup label="Direto em uma conta">{accounts.map(a=><option key={a.id} value={'account:'+a.id}>{a.name} ({a.mode==='live'?'produção':'teste'})</option>)}</optgroup>
+    <option value="" disabled>Escolha a conta ou o app</option>
+    <optgroup label="Aplicativos">{apps.filter(a=>!a.disabled).map(a=>{
+      const account=accounts.find(c=>c.id===a.accountId);
+      return account&&<option key={a.id} value={'app:'+a.id}>{appLabel(a)} → {accountLabel(account)}</option>;
+    })}</optgroup>
+    <optgroup label="Direto em uma conta">{accounts.map(a=><option key={a.id} value={'account:'+a.id}>{accountLabel(a)}</option>)}</optgroup>
   </select></label>;
 }
 const destinationBody=value=>value.startsWith('app:')?{appId:value.slice(4)}:value.startsWith('account:')?{accountId:value.slice(8)}:{};
 const destinationLabel=(item,accounts,apps)=>{
   const a=apps.find(a=>a.id===item.appId),account=accounts.find(a=>a.id===(item.accountId||a?.accountId));
-  return account?`${a?a.name+' → ':''}${account.name}`:'Destino não definido';
+  return account?`${a?appLabel(a)+' → ':''}${account.name}`:'Destino não definido';
 };
 export function Cobrador({api,notify}){
   const [accounts,setAccounts]=useState([]),[apps,setApps]=useState([]),[target,setTarget]=useState('');
@@ -36,7 +40,7 @@ export function Cobrador({api,notify}){
   if(open)return <CustomerDetail api={api} notify={notify} id={open} accounts={accounts} apps={apps} target={target} setTarget={setTarget} onBack={()=>{setOpen(null);load();}}/>;
   return <>
     <div className="hc-title"><div><h1>Cobrador</h1><p>Seus clientes e as cobranças que se repetem. O HubCash gera cada vencimento sozinho, com link de pagamento.</p></div><button className="hc-btn" onClick={()=>setAdding(!adding)}><Plus size={16}/> Novo cliente</button></div>
-    <div className="hc-panel"><DestinationPicker value={target} onChange={setTarget} accounts={accounts} apps={apps}/><p className="hc-muted">Este será o destino das novas recorrências. As já criadas mantêm a conta escolhida para elas.</p></div>
+    <div className="hc-panel"><DestinationPicker value={target} onChange={setTarget} accounts={accounts} apps={apps}/><p className="hc-muted">Esta conta será usada nas novas recorrências.</p></div>
     {err&&<p className="hc-error">{err}</p>}
     {sum&&<div className="hc-stats">
       <div className="hc-stat"><span>Clientes</span><b>{sum.customers}</b></div>

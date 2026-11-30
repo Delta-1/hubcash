@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import QRCode from 'qrcode';
+import {accountLabel} from './Destinations.jsx';
 import {Copy,Delete,MessageCircle,RotateCcw,Check,ExternalLink,Power,Infinity as InfinityIcon,Timer} from 'lucide-react';
 
 const brl=c=>(c/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
@@ -13,10 +14,13 @@ export function Maquininha({api,notify,accounts}){
   const [cents,setCents]=useState(0),[description,setDescription]=useState(''),[name,setName]=useState(''),[email,setEmail]=useState('');
   const [busy,setBusy]=useState(false),[err,setErr]=useState(''),[charge,setCharge]=useState(null),[qr,setQr]=useState('');
   const [mode,setMode]=useState('once'),[validity,setValidity]=useState(null);
+  const [accountId,setAccountId]=useState('');
+  const selectedAccount=accounts?.find(a=>a.id===accountId) ||
+    (accounts?.length===1 ? accounts[0] : null);
   const timer=useRef(null);
 
   const press=k=>setCents(c=>k==='del'?Math.floor(c/10):Math.min(99999999,Number(String(c)+k)));
-  useEffect(()=>{const onKey=e=>{if(charge||['INPUT','TEXTAREA'].includes(document.activeElement?.tagName))return;if(/^\d$/.test(e.key))press(e.key);else if(e.key==='Backspace')press('del');};window.addEventListener('keydown',onKey);return()=>window.removeEventListener('keydown',onKey);},[charge]);
+  useEffect(()=>{const onKey=e=>{if(charge||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;if(/^\d$/.test(e.key))press(e.key);else if(e.key==='Backspace')press('del');};window.addEventListener('keydown',onKey);return()=>window.removeEventListener('keydown',onKey);},[charge]);
 
   // Acompanha o status até pagar (ou falhar).
   useEffect(()=>{clearInterval(timer.current);if(!charge||!['pending','active'].includes(charge.status))return;
@@ -24,9 +28,10 @@ export function Maquininha({api,notify,accounts}){
     return()=>clearInterval(timer.current);},[charge,api]);
 
   const generate=async()=>{
+    if(busy||!selectedAccount)return;
     if(cents<100){setErr('O valor mínimo é R$ 1,00.');return;}
     setBusy(true);setErr('');
-    try{const c=await api('/quick-charge',{amount:cents/100,description,mode,...(mode==='once'&&validity?{expiresInMinutes:validity}:{}),customer:{name:name||undefined,email:email||undefined}});
+    try{const c=await api('/quick-charge',{accountId:selectedAccount.id,amount:cents/100,description,mode,...(mode==='once'&&validity?{expiresInMinutes:validity}:{}),customer:{name:name||undefined,email:email||undefined}});
       setCharge(c);setQr(await QRCode.toDataURL(c.checkoutUrl,{margin:1,width:520,errorCorrectionLevel:'M'}));}
     catch(e){setErr(e.message);}finally{setBusy(false);}
   };
@@ -40,7 +45,9 @@ export function Maquininha({api,notify,accounts}){
 
   if(charge){
     const paid=charge.status==='paid',failed=charge.status==='failed',fixed=charge.mode==='fixed',closed=['expired','inactive'].includes(charge.status);
+    const receivingAccount=accounts.find(a=>a.id===charge.accountId);
     return <div className="mq-wrap"><div className="mq-result hc-panel">
+      {receivingAccount&&<p className="hc-muted mq-label">Conta de recebimento · {accountLabel(receivingAccount)}</p>}
       {paid?<div className="mq-paid"><span><Check size={40}/></span><h2>Pago</h2><p>{brl(Math.round(charge.amount*100))} recebido.</p></div>
       :<>
         <p className="hc-muted mq-label">{charge.description}</p>
@@ -64,6 +71,12 @@ export function Maquininha({api,notify,accounts}){
   }
 
   return <div className="mq-wrap"><div className="mq-card hc-panel">
+    <label>Conta de recebimento
+      <select value={selectedAccount?.id||''} onChange={e=>setAccountId(e.target.value)} disabled={busy}>
+        <option value="" disabled>Escolha a conta do Mercado Pago</option>
+        {accounts.map(account=><option key={account.id} value={account.id}>{accountLabel(account)}</option>)}
+      </select>
+    </label>
     <span className="hc-muted mq-label">Valor a cobrar</span>
     <b className={'mq-amount'+(cents?'':' empty')} aria-live="polite">{brl(cents)}</b>
     <div className="mq-presets">{PRESETS.map(p=><button key={p} className="hc-btn ghost small" onClick={()=>setCents(p)}>{brl(p)}</button>)}</div>
@@ -78,6 +91,6 @@ export function Maquininha({api,notify,accounts}){
     <div className="mq-two"><label>Cliente <small>(opcional)</small><input id="mq-name" value={name} onChange={e=>setName(e.target.value)} maxLength={120}/></label>
     <label>E-mail <small>(opcional)</small><input id="mq-email" type="email" value={email} onChange={e=>setEmail(e.target.value)}/></label></div>
     {err&&<p className="hc-error">{err}</p>}
-    <button className="hc-btn mq-go" disabled={busy||!cents} onClick={generate}>{busy?'Gerando…':(mode==='fixed'?'Criar cobrança fixa de ':'Cobrar ')+brl(cents)}</button>
+    <button className="hc-btn mq-go" disabled={busy||!cents||!selectedAccount} onClick={generate}>{busy?'Gerando…':(mode==='fixed'?'Criar cobrança fixa de ':'Cobrar ')+brl(cents)}</button>
   </div></div>;
 }

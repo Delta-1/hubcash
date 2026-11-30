@@ -116,7 +116,12 @@ export function createApp({store,mp,vault,env,linky,fetchImpl,log=console}){
   }));
   const own=async(kind,id,ws)=>{const r=await store.get(kind,String(id||''));return r&&r.workspaceId===ws.id?r:null;};
   const publicAccount=a=>({id:a.id,name:a.name,mode:a.mode,accessToken:mask(a.accessTokenLast4),webhookSecretSet:!!a.webhookSecretEnc,webhookUrl:`${publicUrl}/webhooks/mercadopago/${a.id}`,mpUser:a.mpUser||null,createdAt:a.createdAt});
-  const publicApp=a=>({id:a.id,name:a.name,accountId:a.accountId,keyPrefix:a.keyPrefix,webhookUrl:a.webhookUrl||null,disabled:!!a.disabled,createdAt:a.createdAt});
+  const customerLabel=value=>{
+    if(value==null)return null;
+    if(typeof value!=='string'||value.trim().length>120)throw fail(400,'Informe uma identificação de cliente de até 120 caracteres.');
+    return value.trim()||null;
+  };
+  const publicApp=a=>({id:a.id,name:a.name,customerLabel:a.customerLabel||null,accountId:a.accountId,keyPrefix:a.keyPrefix,webhookUrl:a.webhookUrl||null,disabled:!!a.disabled,createdAt:a.createdAt});
 
   api.get('/me',(req,res)=>res.json({user:{id:req.user.id,name:req.user.name,email:req.user.email,role:req.admin?'admin':'member'},workspace:{id:req.ws.id,name:req.ws.name,plan:req.ws.plan,suspended:!!req.ws.suspended}}));
 
@@ -169,13 +174,15 @@ export function createApp({store,mp,vault,env,linky,fetchImpl,log=console}){
     const name=String(req.body?.name||'').trim(),account=await own('account',req.body?.accountId,req.ws);
     if(!name)throw fail(400,'Dê um nome para o app.');if(!account)throw fail(400,'Escolha a conta do Mercado Pago que vai receber.');
     const webhookUrl=req.body?.webhookUrl?String(req.body.webhookUrl).trim():null;if(webhookUrl&&!/^https?:\/\//.test(webhookUrl))throw fail(400,'Webhook do app precisa ser uma URL http(s).');
+    const label=customerLabel(req.body?.customerLabel);
     const apiKey=newKey(account.mode),webhookSecret='whsec_'+randomId('s',24).slice(2);
-    const a=await store.put('app',{id:randomId('app',8),workspaceId:req.ws.id,name,accountId:account.id,webhookUrl,keyHash:sha256(apiKey),keyPrefix:apiKey.slice(0,12),webhookSecretEnc:vault.seal(webhookSecret)});
+    const a=await store.put('app',{id:randomId('app',8),workspaceId:req.ws.id,name,customerLabel:label,accountId:account.id,webhookUrl,keyHash:sha256(apiKey),keyPrefix:apiKey.slice(0,12),webhookSecretEnc:vault.seal(webhookSecret)});
     res.status(201).json({...publicApp(a),apiKey,webhookSecret,note:'Guarde a chave e o segredo agora: eles não aparecem de novo.'});
   }));
   api.patch('/apps/:id',route(async(req,res)=>{
     const a=await own('app',req.params.id,req.ws);if(!a)throw fail(404,'App não encontrado.');const next={...a};
     if('webhookUrl' in (req.body||{}))next.webhookUrl=req.body.webhookUrl||null;if('disabled' in (req.body||{}))next.disabled=!!req.body.disabled;if(req.body?.name)next.name=String(req.body.name).trim();
+    if(req.body&&'customerLabel' in req.body)next.customerLabel=customerLabel(req.body.customerLabel);
     res.json(publicApp(await store.put('app',next)));
   }));
   api.post('/apps/:id/rotate-key',route(async(req,res)=>{
@@ -192,8 +199,11 @@ export function createApp({store,mp,vault,env,linky,fetchImpl,log=console}){
   // Maquininha: cobrança avulsa na hora, sem precisar de app. Usa um app interno do espaço.
   api.post('/quick-charge',route(async(req,res)=>{
     const accounts=await store.list('account',{where:{workspaceId:req.ws.id}});
-    const account=req.body?.accountId?accounts.find(a=>a.id===req.body.accountId):accounts.find(a=>a.mode==='live')||accounts[0];
-    if(!account)throw fail(400,'Conecte uma conta do Mercado Pago antes de cobrar.');
+    if(!accounts.length)throw fail(400,'Conecte uma conta do Mercado Pago antes de cobrar.');
+    const accountId=req.body?.accountId;
+    if(!accountId&&accounts.length>1)throw fail(400,'Escolha a conta que vai receber esta cobrança.');
+    const account=accountId?accounts.find(a=>a.id===accountId):accounts[0];
+    if(!account)throw fail(400,'Conta de recebimento inválida.');
     let app=(await store.list('app',{where:{workspaceId:req.ws.id,internal:true}})).find(a=>a.accountId===account.id);
     if(!app)app=await store.put('app',{id:randomId('app',8),workspaceId:req.ws.id,name:'Maquininha · '+account.name,internal:true,accountId:account.id,webhookUrl:null,keyHash:sha256(randomId('k',32)),keyPrefix:'interno',webhookSecretEnc:null});
     const c=await billing.createCheckout(app,{amount:req.body?.amount,description:String(req.body?.description||'').trim()||'Cobrança '+req.ws.name,customer:{email:req.body?.customer?.email||undefined,name:req.body?.customer?.name||undefined},maxInstallments:req.body?.maxInstallments||12,mode:req.body?.mode,expiresInMinutes:req.body?.expiresInMinutes,source:'maquininha'},req.get('idempotency-key'));
