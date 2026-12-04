@@ -30,8 +30,8 @@ function Login({onEnter}){
     <Brand/>
     <div><h1>O caixa da sua empresa, num só lugar.</h1><p className="hc-muted">Cobranças, assinaturas e links de pagamento com o Mercado Pago.</p></div>
     <Err e={err}/>
-    <a className="hc-btn hc-linky" href="/auth/login"><span className="hc-linky-mark">L</span> Entrar com LINKY</a>
-    <a className="hc-btn ghost" href="/auth/login?signup=1">Criar conta com LINKY</a>
+    <a className="hc-btn hc-linky" href="/auth/login"><svg width="20" height="20" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#7254dc"/><path transform="translate(4.1 4.1) scale(1.55)" d="M19.5 8.5h4a8 8 0 0 1 0 16h-4M16.5 11.5h-4a8 8 0 0 0 0 16h4M12 18h12" fill="none" stroke="#fff" strokeWidth="3.3" strokeLinecap="round"/></svg> Entrar com LINKY</a>
+    <a className="hc-btn ghost" href="/auth/login?signup=1"><svg width="20" height="20" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#7254dc"/><path transform="translate(4.1 4.1) scale(1.55)" d="M19.5 8.5h4a8 8 0 0 1 0 16h-4M16.5 11.5h-4a8 8 0 0 0 0 16h4M12 18h12" fill="none" stroke="#fff" strokeWidth="3.3" strokeLinecap="round"/></svg> Criar conta com LINKY</a>
     {cfg?.devLogin&&<button className="hc-btn ghost small" onClick={async()=>{await fetch('/auth/dev-login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:'dev@uwy.local',name:'Dev UWY'})});onEnter();}}>Entrar como dev (só local)</button>}
     <p className="hc-muted hc-fine">Seu login é a sua conta LINKY, a mesma dos apps da UWY. by UWY</p>
   </div></div>;
